@@ -48,13 +48,17 @@ func New(cfg Config) *Client {
 	}
 }
 
-// ListFilter narrows a systems query.
+// ListFilter narrows a systems query. Tags (all must match), Arch, and OS
+// combine with the other fields via AND — a single call to a dynamic subset.
 type ListFilter struct {
 	Project     string
 	Region      string
 	Environment string
 	Provider    string
 	Tag         string
+	Tags        []string
+	Arch        string
+	OS          string
 	Lifecycle   string
 	Health      string
 	Limit       int
@@ -73,8 +77,13 @@ func (c *Client) ListSystems(ctx context.Context, f ListFilter) ([]domain.System
 	set("environment", f.Environment)
 	set("provider", f.Provider)
 	set("tag", f.Tag)
+	set("arch", f.Arch)
+	set("os", f.OS)
 	set("lifecycle", f.Lifecycle)
 	set("health", f.Health)
+	for _, t := range f.Tags {
+		q.Add("tag", t)
+	}
 	if f.Limit > 0 {
 		q.Set("limit", strconv.Itoa(f.Limit))
 	}
@@ -208,6 +217,9 @@ func (c *Client) RunModule(ctx context.Context, module string, args []string, f 
 		"environment": f.Environment,
 		"provider":    f.Provider,
 		"tag":         f.Tag,
+		"tags":        f.Tags,
+		"arch":        f.Arch,
+		"os":          f.OS,
 	}
 	if retries >= 0 {
 		body["retries"] = retries

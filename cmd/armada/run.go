@@ -29,7 +29,10 @@ func runRun(ctx context.Context, args []string) error {
 	fs.StringVar(&filter.Environment, "environment", "", "target this environment")
 	fs.StringVar(&filter.Project, "project", "", "target this project")
 	fs.StringVar(&filter.Provider, "provider", "", "target this provider")
-	fs.StringVar(&filter.Tag, "tag", "", "target devices with this tag")
+	fs.StringVar(&filter.Arch, "arch", "", "target this CPU arch (e.g. arm64)")
+	fs.StringVar(&filter.OS, "os", "", "target this OS (substring match)")
+	var tags stringSlice
+	fs.Var(&tags, "tag", "target devices with this tag (repeatable; all must match)")
 	fs.Bool("all", false, "target all devices (default when no filter is given)")
 	var modArgs stringSlice
 	fs.Var(&modArgs, "arg", "argument passed to the module (repeatable)")
@@ -38,6 +41,7 @@ func runRun(ctx context.Context, args []string) error {
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
+	filter.Tags = tags
 	cfg, err := resolve()
 	if err != nil {
 		return err

@@ -24,13 +24,17 @@ type SystemStore interface {
 }
 
 // SystemFilter narrows a List query. Zero-value fields are ignored, so the
-// empty filter returns every system in the tenant.
+// empty filter returns every system in the tenant. Multiple dimensions combine
+// with AND; Tags requires every listed tag to be present (AND).
 type SystemFilter struct {
 	Project     string
 	Region      string
 	Environment string
 	Provider    string
-	Tag         string
+	Tag         string   // single-tag shorthand (still ANDed)
+	Tags        []string // require all of these tags
+	Arch        string   // exact CPU architecture, e.g. arm64
+	OS          string   // case-insensitive substring of the OS label
 	Lifecycle   domain.Lifecycle
 	Health      domain.Health
 	Limit       int

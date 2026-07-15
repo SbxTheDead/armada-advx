@@ -175,8 +175,19 @@ func matches(sys *domain.System, f store.SystemFilter) bool {
 	if f.Health != "" && sys.Health != f.Health {
 		return false
 	}
+	if f.Arch != "" && sys.Arch != f.Arch {
+		return false
+	}
+	if f.OS != "" && !strings.Contains(strings.ToLower(sys.OS), strings.ToLower(f.OS)) {
+		return false
+	}
 	if f.Tag != "" && !containsTag(sys.Tags, f.Tag) {
 		return false
+	}
+	for _, tag := range f.Tags {
+		if !containsTag(sys.Tags, tag) {
+			return false
+		}
 	}
 	return true
 }

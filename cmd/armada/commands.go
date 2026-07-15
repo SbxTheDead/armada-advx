@@ -36,6 +36,8 @@ func runSystemsList(ctx context.Context, args []string) error {
 	fs.StringVar(&filter.Environment, "environment", "", "filter by environment")
 	fs.StringVar(&filter.Provider, "provider", "", "filter by provider")
 	fs.StringVar(&filter.Tag, "tag", "", "filter by tag")
+	fs.StringVar(&filter.Arch, "arch", "", "filter by CPU arch")
+	fs.StringVar(&filter.OS, "os", "", "filter by OS (substring)")
 	fs.StringVar(&filter.Lifecycle, "lifecycle", "", "filter by lifecycle")
 	fs.StringVar(&filter.Health, "health", "", "filter by health (healthy/degraded/offline/unknown)")
 	fs.IntVar(&filter.Limit, "limit", 0, "max rows")

@@ -213,7 +213,12 @@ func describeFilter(f store.SystemFilter, n int) string {
 	add("region", f.Region)
 	add("environment", f.Environment)
 	add("provider", f.Provider)
+	add("arch", f.Arch)
+	add("os", f.OS)
 	add("tag", f.Tag)
+	for _, t := range f.Tags {
+		add("tag", t)
+	}
 	scope := "all devices"
 	if len(parts) > 0 {
 		scope = strings.Join(parts, ",")

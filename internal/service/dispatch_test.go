@@ -20,6 +20,29 @@ func enrolledDevice(t *testing.T, f *service.Fleet, machineID string) string {
 	return sys.ID
 }
 
+func TestRunModule_DynamicSubset(t *testing.T) {
+	clk := &fixedClock{t: time.Unix(1_700_000_000, 0).UTC()}
+	f, _ := newFleet(t, clk)
+	ctx := context.Background()
+
+	// Two keys: one tags devices "db", one tags "web"; devices report arch.
+	dbKey, _, _ := f.CreateJoinToken(ctx, service.NewJoinTokenInput{TenantID: "t1", Region: "eu", Tags: []string{"db"}})
+	webKey, _, _ := f.CreateJoinToken(ctx, service.NewJoinTokenInput{TenantID: "t1", Region: "eu", Tags: []string{"web"}})
+	f.JoinWithToken(ctx, dbKey, domain.DeviceFacts{MachineID: "d1", Arch: "arm64"})
+	f.JoinWithToken(ctx, dbKey, domain.DeviceFacts{MachineID: "d2", Arch: "amd64"})
+	f.JoinWithToken(ctx, webKey, domain.DeviceFacts{MachineID: "w1", Arch: "arm64"})
+
+	// Target: region eu AND tag db AND arch arm64 → only d1.
+	job, err := f.RunModule(ctx, "t1", "ftp", domain.RuntimeNative, nil,
+		store.SystemFilter{Region: "eu", Tags: []string{"db"}, Arch: "arm64"}, service.RunOptions{Retries: 0})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if job.Total != 1 {
+		t.Fatalf("dynamic subset should match exactly 1 device, got %d", job.Total)
+	}
+}
+
 func TestRunModule_FansOutOneTaskPerDevice(t *testing.T) {
 	clk := &fixedClock{t: time.Unix(1_700_000_000, 0).UTC()}
 	f, _ := newFleet(t, clk)

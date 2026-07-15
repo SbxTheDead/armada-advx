@@ -116,6 +116,9 @@ type createJobRequest struct {
 	Environment string   `json:"environment,omitempty"`
 	Provider    string   `json:"provider,omitempty"`
 	Tag         string   `json:"tag,omitempty"`
+	Tags        []string `json:"tags,omitempty"` // require all
+	Arch        string   `json:"arch,omitempty"`
+	OS          string   `json:"os,omitempty"`
 	Retries     *int     `json:"retries,omitempty"` // nil = fleet default
 }
 
@@ -137,6 +140,9 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 		Environment: req.Environment,
 		Provider:    req.Provider,
 		Tag:         req.Tag,
+		Tags:        req.Tags,
+		Arch:        req.Arch,
+		OS:          req.OS,
 	}
 	retries := -1 // fleet default
 	if req.Retries != nil {

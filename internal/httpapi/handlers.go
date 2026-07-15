@@ -17,7 +17,9 @@ func (s *Server) handleListSystems(w http.ResponseWriter, r *http.Request) {
 		Region:      q.Get("region"),
 		Environment: q.Get("environment"),
 		Provider:    q.Get("provider"),
-		Tag:         q.Get("tag"),
+		Tags:        q["tag"], // repeatable ?tag=a&tag=b (require all)
+		Arch:        q.Get("arch"),
+		OS:          q.Get("os"),
 		Lifecycle:   domain.Lifecycle(q.Get("lifecycle")),
 		Health:      domain.Health(q.Get("health")),
 		Limit:       atoiDefault(q.Get("limit"), 100),
