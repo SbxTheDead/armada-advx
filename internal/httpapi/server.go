@@ -21,15 +21,17 @@ type Server struct {
 	operatorToken string // optional static operator bearer (scaffold auth)
 	distDir       string // directory of cross-compiled agent binaries to serve
 	moduleDir     string // directory of modules to serve
+	notify        *notifier
 }
 
 // Config configures the HTTP server.
 type Config struct {
-	Fleet         *service.Fleet
-	Logger        *slog.Logger
-	OperatorToken string
-	AgentDistDir  string
-	ModuleDir     string
+	Fleet          *service.Fleet
+	Logger         *slog.Logger
+	OperatorToken  string
+	AgentDistDir   string
+	ModuleDir      string
+	JoinWebhookURL string
 }
 
 // New builds a Server.
@@ -52,6 +54,7 @@ func New(cfg Config) *Server {
 		operatorToken: cfg.OperatorToken,
 		distDir:       distDir,
 		moduleDir:     moduleDir,
+		notify:        newNotifier(cfg.JoinWebhookURL),
 	}
 }
 

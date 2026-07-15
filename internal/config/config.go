@@ -32,6 +32,10 @@ type Server struct {
 	TaskRetries     int
 	TaskBackoffBase time.Duration
 	TaskBackoffMax  time.Duration
+
+	// JoinWebhookURL, if set, receives a notification each time a device joins
+	// (operator-configured; e.g. a Slack/Discord/Teams incoming webhook).
+	JoinWebhookURL string
 }
 
 // LoadServer reads server config from the environment.
@@ -47,6 +51,7 @@ func LoadServer() Server {
 		TaskRetries:       envInt("ARMADA_TASK_RETRIES", 2),
 		TaskBackoffBase:   envDuration("ARMADA_TASK_BACKOFF_BASE", 15*time.Second),
 		TaskBackoffMax:    envDuration("ARMADA_TASK_BACKOFF_MAX", 10*time.Minute),
+		JoinWebhookURL:    os.Getenv("ARMADA_JOIN_WEBHOOK"),
 	}
 }
 

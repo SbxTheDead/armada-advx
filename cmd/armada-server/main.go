@@ -50,11 +50,12 @@ func run(log *slog.Logger) error {
 	})
 
 	srv := httpapi.New(httpapi.Config{
-		Fleet:         fleet,
-		Logger:        log,
-		OperatorToken: os.Getenv("ARMADA_OPERATOR_TOKEN"),
-		AgentDistDir:  cfg.AgentDistDir,
-		ModuleDir:     cfg.ModuleDir,
+		Fleet:          fleet,
+		Logger:         log,
+		OperatorToken:  os.Getenv("ARMADA_OPERATOR_TOKEN"),
+		AgentDistDir:   cfg.AgentDistDir,
+		ModuleDir:      cfg.ModuleDir,
+		JoinWebhookURL: cfg.JoinWebhookURL,
 	})
 	warnIfNoAgents(log, cfg.AgentDistDir)
 

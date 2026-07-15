@@ -30,6 +30,11 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 		writeDomainError(w, err)
 		return
 	}
+	// Best-effort operator notification (config-driven webhook); never blocks
+	// or fails the enrollment.
+	if s.notify != nil {
+		go s.notifyJoin(res.System, clientIP(r))
+	}
 	writeJSON(w, http.StatusOK, joinResponse{
 		SystemID: res.System.ID,
 		APIKey:   res.APIKey,
