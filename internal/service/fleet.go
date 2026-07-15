@@ -38,6 +38,11 @@ type Fleet struct {
 	// heartbeatInterval is the agents' expected beacon period, used to derive
 	// health. Configurable so different fleets can tune liveness sensitivity.
 	heartbeatInterval time.Duration
+
+	// Task retry policy.
+	maxRetries  int           // default extra attempts after the first
+	backoffBase time.Duration // first retry delay
+	backoffMax  time.Duration // cap on the exponential backoff
 }
 
 // Options configures a Fleet. Zero values fall back to safe defaults.
@@ -45,6 +50,9 @@ type Options struct {
 	Now               Clock
 	IDGen             IDGen
 	HeartbeatInterval time.Duration
+	MaxRetries        int
+	BackoffBase       time.Duration
+	BackoffMax        time.Duration
 }
 
 // NewFleet wires the service to its persistence ports.
@@ -58,6 +66,9 @@ func NewFleet(systems store.SystemStore, joinTokens store.JoinTokenStore, identi
 		now:               opts.Now,
 		id:                opts.IDGen,
 		heartbeatInterval: opts.HeartbeatInterval,
+		maxRetries:        opts.MaxRetries,
+		backoffBase:       opts.BackoffBase,
+		backoffMax:        opts.BackoffMax,
 	}
 	if f.now == nil {
 		f.now = time.Now
@@ -67,6 +78,12 @@ func NewFleet(systems store.SystemStore, joinTokens store.JoinTokenStore, identi
 	}
 	if f.heartbeatInterval <= 0 {
 		f.heartbeatInterval = 60 * time.Second
+	}
+	if f.backoffBase <= 0 {
+		f.backoffBase = 15 * time.Second
+	}
+	if f.backoffMax <= 0 {
+		f.backoffMax = 10 * time.Minute
 	}
 	return f
 }

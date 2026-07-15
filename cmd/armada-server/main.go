@@ -44,6 +44,9 @@ func run(log *slog.Logger) error {
 
 	fleet := service.NewFleet(db.Systems, db.JoinTokens, db.Identities, db.Telemetry, db.Work, service.Options{
 		HeartbeatInterval: cfg.HeartbeatInterval,
+		MaxRetries:        cfg.TaskRetries,
+		BackoffBase:       cfg.TaskBackoffBase,
+		BackoffMax:        cfg.TaskBackoffMax,
 	})
 
 	srv := httpapi.New(httpapi.Config{

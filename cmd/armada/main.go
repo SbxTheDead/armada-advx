@@ -79,8 +79,8 @@ Commands:
   systems get        Show one device in detail
   systems inventory  Show a device's latest hardware/OS inventory
   systems approve    Activate a device that joined under a manual-approval key
-  run                Run a module on matching devices (e.g. armada run ftp --all)
-  jobs list|get|watch  Inspect module-run jobs and their per-device results
+  run                Run a module on matching devices (e.g. armada run ftp --all --retries 3)
+  jobs list|get|watch|cancel  Inspect or cancel module-run jobs
   modules            List modules the control plane can dispatch
   monitor            Live health + metrics view of the fleet
   version            Print the CLI version

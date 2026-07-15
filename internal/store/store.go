@@ -6,6 +6,7 @@ package store
 
 import (
 	"context"
+	"time"
 
 	"github.com/SbxTheDead/armada/internal/domain"
 )
@@ -64,8 +65,12 @@ type WorkStore interface {
 	CreateTask(ctx context.Context, t *domain.Task) error
 	GetTask(ctx context.Context, tenantID, id string) (*domain.Task, error)
 	ListTasksByJob(ctx context.Context, tenantID, jobID string) ([]*domain.Task, error)
-	ClaimPendingForSystem(ctx context.Context, tenantID, systemID string) ([]*domain.Task, error)
+	// ClaimReadyForSystem atomically transitions a system's claimable tasks
+	// (scheduled, or deferred past their backoff at time now) to in_progress —
+	// incrementing the attempt count and stamping StartedAt — and returns them.
+	ClaimReadyForSystem(ctx context.Context, tenantID, systemID string, now time.Time) ([]*domain.Task, error)
 	UpdateTask(ctx context.Context, t *domain.Task) error
+	UpdateJob(ctx context.Context, j *domain.Job) error
 }
 
 // TelemetryStore persists the append-only heartbeat and inventory streams.

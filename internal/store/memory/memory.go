@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/SbxTheDead/armada/internal/domain"
 	"github.com/SbxTheDead/armada/internal/store"
@@ -378,15 +379,19 @@ func (s *WorkStore) ListTasksByJob(ctx context.Context, tenantID, jobID string) 
 	return out, nil
 }
 
-// ClaimPendingForSystem flips a system's pending tasks to dispatched and returns
-// them, so the agent runs each task exactly once per poll.
-func (s *WorkStore) ClaimPendingForSystem(ctx context.Context, tenantID, systemID string) ([]*domain.Task, error) {
+// ClaimReadyForSystem transitions a system's claimable tasks to in_progress
+// (incrementing attempt, stamping StartedAt) and returns them.
+func (s *WorkStore) ClaimReadyForSystem(ctx context.Context, tenantID, systemID string, now time.Time) ([]*domain.Task, error) {
 	s.c.mu.Lock()
 	defer s.c.mu.Unlock()
 	var out []*domain.Task
 	for _, t := range s.c.tasks {
-		if t.TenantID == tenantID && t.SystemID == systemID && t.Status == domain.TaskPending {
-			t.Status = domain.TaskDispatched
+		if t.TenantID == tenantID && t.SystemID == systemID && t.Claimable(now) {
+			t.Status = domain.TaskInProgress
+			t.Attempt++
+			started := now
+			t.StartedAt = &started
+			t.NextAttemptAt = nil
 			cp := *t
 			out = append(out, &cp)
 		}
@@ -403,6 +408,18 @@ func (s *WorkStore) UpdateTask(ctx context.Context, t *domain.Task) error {
 	}
 	cp := *t
 	s.c.tasks[t.ID] = &cp
+	return nil
+}
+
+func (s *WorkStore) UpdateJob(ctx context.Context, j *domain.Job) error {
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
+	key := sysKey(j.TenantID, j.ID)
+	if _, ok := s.c.jobs[key]; !ok {
+		return domain.ErrNotFound
+	}
+	cp := *j
+	s.c.jobs[key] = &cp
 	return nil
 }
 

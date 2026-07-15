@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/SbxTheDead/armada/internal/domain"
+	"github.com/SbxTheDead/armada/internal/service"
 	"github.com/SbxTheDead/armada/internal/store"
 )
 
@@ -115,6 +116,7 @@ type createJobRequest struct {
 	Environment string   `json:"environment,omitempty"`
 	Provider    string   `json:"provider,omitempty"`
 	Tag         string   `json:"tag,omitempty"`
+	Retries     *int     `json:"retries,omitempty"` // nil = fleet default
 }
 
 func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
@@ -136,12 +138,25 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 		Provider:    req.Provider,
 		Tag:         req.Tag,
 	}
-	job, err := s.fleet.RunModule(r.Context(), tenantFrom(r.Context()), req.Module, runtime, req.Args, filter)
+	retries := -1 // fleet default
+	if req.Retries != nil {
+		retries = *req.Retries
+	}
+	job, err := s.fleet.RunModule(r.Context(), tenantFrom(r.Context()), req.Module, runtime, req.Args, filter, service.RunOptions{Retries: retries})
 	if err != nil {
 		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, job)
+}
+
+func (s *Server) handleCancelJob(w http.ResponseWriter, r *http.Request) {
+	job, err := s.fleet.CancelJob(r.Context(), tenantFrom(r.Context()), r.PathValue("id"))
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, job)
 }
 
 func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
@@ -159,7 +174,11 @@ func (s *Server) handleGetJob(w http.ResponseWriter, r *http.Request) {
 		writeDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"job": job, "tasks": tasks})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"job":    job,
+		"status": domain.DeriveJobStatus(job, tasks),
+		"tasks":  tasks,
+	})
 }
 
 // --- Agent: task poll + result ---

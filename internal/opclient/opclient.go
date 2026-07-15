@@ -197,8 +197,9 @@ func (c *Client) ListModules(ctx context.Context) ([]ModuleInfo, error) {
 	return resp.Modules, nil
 }
 
-// RunModule dispatches a module to every device matching the filter.
-func (c *Client) RunModule(ctx context.Context, module string, args []string, f ListFilter) (*domain.Job, error) {
+// RunModule dispatches a module to every device matching the filter. retries is
+// the extra attempts per device on failure (-1 = server default).
+func (c *Client) RunModule(ctx context.Context, module string, args []string, f ListFilter, retries int) (*domain.Job, error) {
 	body := map[string]any{
 		"module":      module,
 		"args":        args,
@@ -208,11 +209,19 @@ func (c *Client) RunModule(ctx context.Context, module string, args []string, f 
 		"provider":    f.Provider,
 		"tag":         f.Tag,
 	}
+	if retries >= 0 {
+		body["retries"] = retries
+	}
 	var job domain.Job
 	if err := c.do(ctx, http.MethodPost, "/api/v1/jobs", body, &job); err != nil {
 		return nil, err
 	}
 	return &job, nil
+}
+
+// CancelJob cancels a job and its non-terminal tasks.
+func (c *Client) CancelJob(ctx context.Context, id string) error {
+	return c.do(ctx, http.MethodPost, "/api/v1/jobs/"+url.PathEscape(id)+"/cancel", nil, nil)
 }
 
 // ListJobs returns the tenant's jobs, newest first.
@@ -226,10 +235,11 @@ func (c *Client) ListJobs(ctx context.Context) ([]domain.Job, error) {
 	return resp.Jobs, nil
 }
 
-// JobDetail is a job with its per-device tasks.
+// JobDetail is a job with its aggregate status and per-device tasks.
 type JobDetail struct {
-	Job   domain.Job    `json:"job"`
-	Tasks []domain.Task `json:"tasks"`
+	Job    domain.Job       `json:"job"`
+	Status domain.JobStatus `json:"status"`
+	Tasks  []domain.Task    `json:"tasks"`
 }
 
 // GetJob returns a job and its tasks.

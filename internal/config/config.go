@@ -6,6 +6,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"time"
 )
 
@@ -26,6 +27,11 @@ type Server struct {
 	// ModuleDir is the directory of modules the control plane
 	// serves to agents for task execution.
 	ModuleDir string
+
+	// Task retry policy defaults.
+	TaskRetries     int
+	TaskBackoffBase time.Duration
+	TaskBackoffMax  time.Duration
 }
 
 // LoadServer reads server config from the environment.
@@ -38,6 +44,9 @@ func LoadServer() Server {
 		DatabaseURL:       os.Getenv("ARMADA_DATABASE_URL"),
 		AgentDistDir:      env("ARMADA_AGENT_DIST_DIR", "bin/agents"),
 		ModuleDir:         env("ARMADA_MODULE_DIR", "modules/dist"),
+		TaskRetries:       envInt("ARMADA_TASK_RETRIES", 2),
+		TaskBackoffBase:   envDuration("ARMADA_TASK_BACKOFF_BASE", 15*time.Second),
+		TaskBackoffMax:    envDuration("ARMADA_TASK_BACKOFF_MAX", 10*time.Minute),
 	}
 }
 
@@ -78,6 +87,19 @@ func env(key, def string) string {
 		return v
 	}
 	return def
+}
+
+func envInt(key string, def int) int {
+	v := os.Getenv(key)
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "armada: invalid int for %s=%q, using default %d\n", key, v, def)
+		return def
+	}
+	return n
 }
 
 func envDuration(key string, def time.Duration) time.Duration {

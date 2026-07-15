@@ -33,6 +33,7 @@ func runRun(ctx context.Context, args []string) error {
 	fs.Bool("all", false, "target all devices (default when no filter is given)")
 	var modArgs stringSlice
 	fs.Var(&modArgs, "arg", "argument passed to the module (repeatable)")
+	retries := fs.Int("retries", -1, "extra attempts per device on failure (-1 = server default)")
 	wait := fs.Bool("wait", true, "wait for results and print them")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
@@ -43,7 +44,7 @@ func runRun(ctx context.Context, args []string) error {
 	}
 	client := opclient.New(cfg)
 
-	job, err := client.RunModule(ctx, module, modArgs, filter)
+	job, err := client.RunModule(ctx, module, modArgs, filter, *retries)
 	if err != nil {
 		return err
 	}
@@ -67,9 +68,32 @@ func runJobs(ctx context.Context, args []string) error {
 		return runJobsGet(ctx, args[1:], false)
 	case "watch":
 		return runJobsGet(ctx, args[1:], true)
+	case "cancel":
+		return runJobsCancel(ctx, args[1:])
 	default:
 		return fmt.Errorf("unknown jobs subcommand %q", args[0])
 	}
+}
+
+func runJobsCancel(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("jobs cancel", flag.ContinueOnError)
+	resolve := registerGlobals(fs)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	id := fs.Arg(0)
+	if id == "" {
+		return fmt.Errorf("usage: armada jobs cancel <id>")
+	}
+	cfg, err := resolve()
+	if err != nil {
+		return err
+	}
+	if err := opclient.New(cfg).CancelJob(ctx, id); err != nil {
+		return err
+	}
+	fmt.Printf("canceled job %s\n", id)
+	return nil
 }
 
 func runJobsList(ctx context.Context, args []string) error {
@@ -147,7 +171,7 @@ func watchJob(ctx context.Context, client *opclient.Client, id string) error {
 
 func allTerminal(tasks []domain.Task) bool {
 	for _, t := range tasks {
-		if t.Status != domain.TaskSucceeded && t.Status != domain.TaskFailed {
+		if !t.Terminal() {
 			return false
 		}
 	}
@@ -155,24 +179,28 @@ func allTerminal(tasks []domain.Task) bool {
 }
 
 func printJobDetail(d *opclient.JobDetail) {
-	ok, fail, pending := 0, 0, 0
+	ok, fail, other := 0, 0, 0
 	for _, t := range d.Tasks {
 		switch t.Status {
-		case domain.TaskSucceeded:
+		case domain.TaskCompleted:
 			ok++
-		case domain.TaskFailed:
+		case domain.TaskFailed, domain.TaskCanceled:
 			fail++
 		default:
-			pending++
+			other++
 		}
 	}
-	fmt.Printf("job %s — module %q — %d ok, %d failed, %d pending\n\n",
-		d.Job.ID, d.Job.Module, ok, fail, pending)
+	status := d.Status
+	if status == "" {
+		status = "?"
+	}
+	fmt.Printf("job %s — module %q — %s — %d ok, %d failed, %d in-flight\n\n",
+		d.Job.ID, d.Job.Module, status, ok, fail, other)
 
 	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "STATUS\tSYSTEM\tEXIT")
+	fmt.Fprintln(tw, "STATUS\tSYSTEM\tEXIT\tATTEMPT")
 	for _, t := range d.Tasks {
-		fmt.Fprintf(tw, "%s\t%s\t%d\n", statusMark(t.Status), t.SystemID, t.ExitCode)
+		fmt.Fprintf(tw, "%s\t%s\t%d\t%d\n", statusMark(t.Status), t.SystemID, t.ExitCode, t.Attempt)
 	}
 	_ = tw.Flush()
 
@@ -193,10 +221,16 @@ func printJobDetail(d *opclient.JobDetail) {
 
 func statusMark(s domain.TaskStatus) string {
 	switch s {
-	case domain.TaskSucceeded:
-		return "\033[32mok\033[0m"
+	case domain.TaskCompleted:
+		return "\033[32mcompleted\033[0m"
 	case domain.TaskFailed:
-		return "\033[31mfail\033[0m"
+		return "\033[31mfailed\033[0m"
+	case domain.TaskCanceled:
+		return "\033[31mcanceled\033[0m"
+	case domain.TaskInProgress:
+		return "\033[36min_progress\033[0m"
+	case domain.TaskDeferred:
+		return "\033[33mdeferred\033[0m"
 	default:
 		return "\033[90m" + string(s) + "\033[0m"
 	}

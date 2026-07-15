@@ -87,6 +87,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/jobs", op(http.HandlerFunc(s.handleCreateJob)))
 	mux.Handle("GET /api/v1/jobs", op(http.HandlerFunc(s.handleListJobs)))
 	mux.Handle("GET /api/v1/jobs/{id}", op(http.HandlerFunc(s.handleGetJob)))
+	mux.Handle("POST /api/v1/jobs/{id}/cancel", op(http.HandlerFunc(s.handleCancelJob)))
 
 	// Self-hosting agent distribution: /manage installer + binary downloads.
 	s.registerManageRoutes(mux)
