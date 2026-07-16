@@ -147,6 +147,19 @@ type Agent struct {
 	WireAddr          string // if set, send heartbeats over the binary protocol
 	ProcTitleConfig   string // path to a JSON mapping os/arch -> process name
 
+	// --- Peer relay fallback (opt-in) ---
+	//
+	// PeerAddr, when set, runs a peer-relay listener on this address so
+	// fleet-mates can tunnel through this device to reach the control plane if
+	// their own path is down. PeerAdvertise is the address others dial for it
+	// (derived from PeerAddr + FQDN when empty). PeerFallback makes this agent
+	// *use* brokered peers when its own path to the control plane fails. Both
+	// halves are off by default, and peers only ever come from the control plane.
+	PeerAddr            string
+	PeerAdvertise       string
+	PeerFallback        bool
+	PeerRefreshInterval time.Duration
+
 	// --- Encrypted transport (TLS/mTLS) ---
 	//
 	// TLSCACert is the trust anchor used to verify the control plane. When the
@@ -186,7 +199,13 @@ func LoadAgent() Agent {
 		PythonInterpreter: os.Getenv("ARMADA_PYTHON"),
 		WireAddr:          os.Getenv("ARMADA_WIRE_ADDR"),
 		ProcTitleConfig:   os.Getenv("ARMADA_PROCTITLE_CONFIG"),
-		TLSCACert:         os.Getenv("ARMADA_TLS_CA_CERT"),
+
+		PeerAddr:            os.Getenv("ARMADA_PEER_ADDR"),
+		PeerAdvertise:       os.Getenv("ARMADA_PEER_ADVERTISE"),
+		PeerFallback:        envBool("ARMADA_PEER_FALLBACK", false),
+		PeerRefreshInterval: envDuration("ARMADA_PEER_REFRESH_INTERVAL", 60*time.Second),
+
+		TLSCACert: os.Getenv("ARMADA_TLS_CA_CERT"),
 		TLSClientCert:     os.Getenv("ARMADA_TLS_CLIENT_CERT"),
 		TLSClientKey:      os.Getenv("ARMADA_TLS_CLIENT_KEY"),
 		TLSInsecure:       envBool("ARMADA_TLS_INSECURE", false),

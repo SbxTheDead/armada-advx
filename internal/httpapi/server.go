@@ -127,6 +127,11 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /agent/v1/modules/{name}", ag(http.HandlerFunc(s.handleDownloadModule)))
 	mux.Handle("GET /agent/v1/events", ag(http.HandlerFunc(s.handleEvents))) // SSE push
 
+	// Peer relay brokering: agents advertise their fallback relay and fetch a
+	// vetted list of peers to reach the control plane through when partitioned.
+	mux.Handle("POST /agent/v1/peer", ag(http.HandlerFunc(s.handleAdvertisePeer)))
+	mux.Handle("GET /agent/v1/peers", ag(http.HandlerFunc(s.handleListPeers)))
+
 	// Middleware chain (outermost first): recover -> log -> routes.
 	return s.recoverer(s.logRequests(mux))
 }

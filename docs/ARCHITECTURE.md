@@ -3,7 +3,7 @@
 A technical report on the structure of the platform: its components, layering,
 data model, request flows, and the seams designed for future growth.
 
-- **~9,800 lines of Go**, 20 packages, **one external dependency** (NATS, and
+- **~10,600 lines of Go**, 21 packages, **one external dependency** (NATS, and
   only in the optional `-tags nats` build; the default build is standard-library
   only).
 - Three binaries from one module: `armada-server`, `armada-agent`,
@@ -108,6 +108,7 @@ for gRPC, or in-memory for PostgreSQL, touches only an adapter.
 | `internal/relay`    | reverse-proxy + module cache for relay nodes |
 | `internal/config`   | env-driven configuration for server + agent |
 | `internal/agent`    | agent run loop, control-plane client, **supervisor**, machine-id, proc-title, metrics |
+| `internal/agent/peer` | peer relay: a restricted, single-destination proxy for P2P fallback |
 | `internal/agent/proc` | long-lived child process handle: pid, bounded output tail, graceful stop |
 | `internal/agent/inventory` | read-only host inventory collector |
 | `internal/agent/nativerun` | start native binary modules |
@@ -259,6 +260,8 @@ chain is known, instead of at the listener.
 | POST | `/agent/v1/services/{id}/status` | bearer | report observed state |
 | GET  | `/agent/v1/modules/{name}` | bearer | download module (native `?os=&arch=`, or python) |
 | GET  | `/agent/v1/events` | bearer | SSE wake stream |
+| POST | `/agent/v1/peer` | bearer | advertise this device's peer relay |
+| GET  | `/agent/v1/peers` | bearer | brokered peer relays for P2P fallback |
 
 **Self-hosting install** (unauth): `GET /manage`, `/manage/install.ps1`,
 `/manage/bin/{os}/{arch}`, `/manage/{arch-alias}`. **Health:** `/healthz`, `/readyz`.
@@ -309,6 +312,46 @@ finds nothing to do. The poll ticker is the backstop when push is unavailable.
 On shutdown the agent stops every supervised module rather than orphaning it —
 the modules are its children.
 
+### P2P fallback (reach the control plane through a peer)
+
+When an agent's direct path to the control plane fails, it can tunnel through a
+fleet-mate that is still connected. The design is constrained so it is a
+resilience fallback and nothing more — specifically, not an autonomous
+agent-to-agent command mesh, which Armada does not implement.
+
+```
+agent B --X--> control plane            (B's direct path is down)
+   │
+   │ 1. while healthy, B fetched peers:  GET /agent/v1/peers -> [A]  (brokered)
+   │ 2. B's request fails at the transport layer -> retry through A
+   ▼
+agent A (peer relay) ──CONNECT──▶ control plane   (A only allows its own upstream)
+   inner TLS is end-to-end B<->control plane; A carries ciphertext only
+```
+
+Four properties do the load-bearing work:
+
+1. **Brokered, not discovered.** Peers come only from `GET /agent/v1/peers`, which
+   `service.ListPeers` fills with healthy, enrolled fleet-mates that advertised a
+   relay (`POST /agent/v1/peer` → `System.PeerAddr`). No scanning or gossip; the
+   control plane owns the topology. An agent refreshes the list while it can
+   still reach the control plane, so it is cached before a partition hits.
+2. **Single-destination relay.** `internal/agent/peer` forwards to exactly one
+   authority — the relay's own upstream — and 403s everything else, so it is
+   never an open proxy. It grants no access the caller lacked: it can only reach
+   the one host it could already reach.
+3. **Blind tunnel.** For an https control plane the relay tunnels via HTTP
+   CONNECT, so the origin's TLS is end-to-end with the control plane. The peer
+   sees ciphertext; it cannot read the traffic, impersonate the control plane, or
+   inject/alter a command. The control plane still authenticates the origin.
+4. **Fallback only, opt-in both ways.** The direct path is always tried first
+   (`Client.send`); a peer is used only on a transport failure, and only when
+   `ARMADA_PEER_FALLBACK` is set. Offering a relay is the separate
+   `ARMADA_PEER_ADDR` opt-in. Both default off.
+
+The operator-run `armada-relay` remains the choice for a *permanent* forwarding
+tier; P2P is the transient, brokered fallback.
+
 ### Self-hosting install distribution
 
 The server cross-compiles/holds the agent for every arch and serves a smart
@@ -355,6 +398,10 @@ Implemented:
   service is rejected as not-found.
 - An agent's status report can never change `Desired` — observation cannot
   rewrite intent.
+- **P2P fallback is a brokered blind tunnel, not a mesh** (see §8): peers come
+  only from the control plane, a relay forwards only to its own upstream (never
+  an open proxy), the tunnel carries end-to-end-TLS ciphertext, and peers never
+  command each other or become a source of desired state. Off by default.
 - Path-traversal guards on module/binary names; request body size caps.
 - **TLS on both transports** (REST and the binary `wire` channel), TLS 1.2 floor,
   from an internal CA (`internal/tlsca`) provisioned on first boot.

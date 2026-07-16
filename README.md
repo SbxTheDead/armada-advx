@@ -335,6 +335,8 @@ Agent endpoints:
 | POST   | `/agent/v1/services/{id}/status`  | agent bearer key  | report observed state      |
 | GET    | `/agent/v1/modules/{name}`        | agent bearer key  | download a module (native `?os=&arch=`, or python) |
 | GET    | `/agent/v1/events`                | agent bearer key  | SSE wake stream            |
+| POST   | `/agent/v1/peer`                  | agent bearer key  | advertise this device's peer relay |
+| GET    | `/agent/v1/peers`                 | agent bearer key  | brokered peer relays to reach the control plane through |
 
 Unauthenticated: `GET /healthz`, `GET /readyz`, `GET /manage...` (install).
 
@@ -350,6 +352,11 @@ Unauthenticated: `GET /healthz`, `GET /readyz`, `GET /manage...` (install).
   identity, and a status report for another device's service is rejected.
 - An agent's status report can never change a service's `desired` flag —
   observation cannot rewrite intent.
+- P2P fallback keeps the control plane authoritative: peers are brokered by the
+  control plane (never discovered), a relay forwards only to its own upstream
+  (never an open proxy), and with an https control plane the peer tunnels
+  ciphertext end-to-end and cannot read or inject. It bridges a partition; it is
+  not an agent-to-agent command mesh.
 - Both transports run over **TLS**, and agents authenticate with **mTLS** using a
   certificate issued at join. The certificate subject is bound to the system its
   API key resolves to, so a leaked key cannot be replayed from another machine.
@@ -438,6 +445,48 @@ agent poll ticker remains the backstop everywhere else. Wakes carry no payload �
 desired state is still fetched over the authenticated API — so a duplicate or
 lost wake costs at most one poll interval, never a lost deployment.
 
+### P2P fallback (reach the control plane through a peer)
+
+When an agent's own path to the control plane goes down but a fleet-mate's is
+still up, the agent can tunnel its traffic through that peer to get through. This
+is a resilience fallback, **not** a mesh: the control plane stays the sole
+authority and a peer is only a dumb transport.
+
+The guardrails are the whole point of the design:
+
+- **Off by default.** Providing a relay needs `ARMADA_PEER_ADDR`; using one needs
+  `ARMADA_PEER_FALLBACK=true`. They're independent opt-ins.
+- **Control-plane-brokered, never discovered.** An agent learns candidate peers
+  only from the control plane (`GET /agent/v1/peers`, which returns healthy,
+  enrolled fleet-mates that advertised a relay). Agents do not scan, gossip, or
+  find each other — the operator's control plane owns the topology.
+- **A peer is a blind, single-destination pipe.** A relay forwards to exactly one
+  place — its own upstream (the control plane, or the relay it uses) — and
+  refuses every other target, so it can never be an open proxy. For an https
+  control plane it tunnels via HTTP CONNECT, so the caller's TLS is end-to-end
+  with the control plane: the peer carries only ciphertext and can neither read
+  the traffic nor inject or alter a command.
+- **No new authority.** A peer can only reach the one host it could already
+  reach, and the control plane still authenticates the origin agent end-to-end.
+  So a relay bridges a network partition without granting any access a caller
+  lacked.
+- **Fallback only.** The direct path is always tried first; a peer is used only
+  when the direct connection fails, and the agent drops back to direct as soon
+  as it recovers.
+
+```bash
+# On a well-connected device, offer a relay to fleet-mates:
+ARMADA_PEER_ADDR=:9090 ARMADA_PEER_ADVERTISE=10.0.0.5:9090 ./bin/armada-agent
+
+# On a device with flaky connectivity, use brokered peers as a fallback:
+ARMADA_PEER_FALLBACK=true ./bin/armada-agent
+```
+
+This is deliberately *not* an autonomous agent-to-agent command mesh: peers never
+issue each other commands, never discover each other, and never become an
+alternative source of desired state. If you want a permanent operator-run
+forwarding tier instead of a fallback, use `armada-relay`.
+
 ### Cross-compiling agents
 
 The agent is pure Go and cross-compiles to the full architecture matrix
@@ -473,6 +522,9 @@ make agents   # writes bin/agents/armada-agent-<os>-<arch>
 | `ARMADA_RESTART_BACKOFF_BASE` / `_MAX` | Supervisor restart backoff (default `5s` / `5m`) |
 | `ARMADA_HEARTBEAT_INTERVAL` / `ARMADA_INVENTORY_INTERVAL` | Telemetry cadence |
 | `ARMADA_PROCTITLE_CONFIG` | JSON map of os/arch → process name |
+| `ARMADA_PEER_ADDR` / `ARMADA_PEER_ADVERTISE` | Offer a peer relay here / the address fleet-mates dial for it |
+| `ARMADA_PEER_FALLBACK` | Use brokered peers to reach the control plane when the direct path is down (default off) |
+| `ARMADA_PEER_REFRESH_INTERVAL` | How often to refresh the brokered peer list (default `60s`) |
 
 ---
 

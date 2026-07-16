@@ -54,6 +54,13 @@ type System struct {
 	OS           string `json:"os,omitempty"`
 	AgentVersion string `json:"agent_version,omitempty"`
 
+	// PeerAddr is the address at which this device offers its peer relay — a
+	// fallback path other agents can tunnel through to reach the control plane
+	// when their own path is down. Empty unless the agent opted in. The control
+	// plane brokers these addresses to other agents; agents never discover each
+	// other directly.
+	PeerAddr string `json:"peer_addr,omitempty"`
+
 	Lifecycle   Lifecycle  `json:"lifecycle"`
 	Health      Health     `json:"health"`
 	LastCheckIn *time.Time `json:"last_check_in,omitempty"`

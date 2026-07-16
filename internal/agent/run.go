@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"runtime"
 	"time"
 
 	"github.com/SbxTheDead/armada/internal/agent/inventory"
 	"github.com/SbxTheDead/armada/internal/agent/nativerun"
+	"github.com/SbxTheDead/armada/internal/agent/peer"
 	"github.com/SbxTheDead/armada/internal/agent/pyrun"
 	"github.com/SbxTheDead/armada/internal/config"
 	"github.com/SbxTheDead/armada/internal/domain"
@@ -79,6 +81,18 @@ func Run(ctx context.Context, cfg config.Agent, log *slog.Logger, version string
 		log.Info("agent transport: mTLS (client certificate)", "system_id", st.SystemID)
 	}
 	log.Info("agent ready", "system_id", st.SystemID, "server", cfg.ServerURL)
+	client.SetLogger(log)
+
+	// Peer relay (opt-in): provide a fallback path to the control plane for
+	// fleet-mates, and/or use brokered peers when our own path is down. Both
+	// halves are independent; each is off unless explicitly configured.
+	startPeerRelay(ctx, cfg, client, log)
+	if cfg.PeerFallback {
+		client.EnablePeerFallback(true)
+		// Fill the peer list now, while we can still reach the control plane, so
+		// it is available if we later cannot.
+		refreshPeers(ctx, client, log)
+	}
 
 	// Send an inventory snapshot immediately, then on its own slower cadence.
 	sendInventory(ctx, client, st.SystemID, log)
@@ -111,6 +125,15 @@ func Run(ctx context.Context, cfg config.Agent, log *slog.Logger, version string
 	syncTicker := time.NewTicker(cfg.ServicePollInterval)
 	defer syncTicker.Stop()
 
+	// Peer-list refresh runs only when fallback is enabled; a nil channel in the
+	// select otherwise (a receive from nil blocks forever, so the case is inert).
+	var peerC <-chan time.Time
+	if cfg.PeerFallback {
+		pt := time.NewTicker(cfg.PeerRefreshInterval)
+		defer pt.Stop()
+		peerC = pt.C
+	}
+
 	// Fire one heartbeat right away so the system flips healthy without waiting
 	// a full interval, and reconcile desired services immediately.
 	beater.send(ctx, log)
@@ -131,8 +154,72 @@ func Run(ctx context.Context, cfg config.Agent, log *slog.Logger, version string
 			sendInventory(ctx, client, st.SystemID, log)
 		case <-syncTicker.C:
 			sup.sync(ctx)
+		case <-peerC:
+			refreshPeers(ctx, client, log)
 		}
 	}
+}
+
+// startPeerRelay runs this agent's peer-relay listener (if ARMADA_PEER_ADDR is
+// set) and advertises it to the control plane so fleet-mates can be brokered it.
+// It is a no-op when peer relaying is not configured.
+func startPeerRelay(ctx context.Context, cfg config.Agent, client *Client, log *slog.Logger) {
+	if cfg.PeerAddr == "" {
+		return
+	}
+	proxy, err := peer.New(cfg.ServerURL, log)
+	if err != nil {
+		log.Warn("peer relay disabled: bad upstream", "err", err)
+		return
+	}
+	advertise := cfg.PeerAdvertise
+	if advertise == "" {
+		advertise = derivePeerAdvertise(cfg)
+	}
+	if advertise == "" {
+		log.Warn("peer relay disabled: could not derive a reachable address; set ARMADA_PEER_ADVERTISE",
+			"peer_addr", cfg.PeerAddr)
+		return
+	}
+	go func() {
+		if err := proxy.Serve(ctx, cfg.PeerAddr); err != nil {
+			log.Warn("peer relay listener stopped", "err", err)
+		}
+	}()
+	if err := client.AdvertisePeer(ctx, advertise); err != nil {
+		log.Warn("could not advertise peer relay to control plane", "err", err)
+		return
+	}
+	log.Info("peer relay advertised to control plane", "addr", advertise)
+}
+
+// derivePeerAdvertise builds the address other agents dial from the listen
+// address's port and the agent's FQDN/hostname.
+func derivePeerAdvertise(cfg config.Agent) string {
+	_, port, err := net.SplitHostPort(cfg.PeerAddr)
+	if err != nil || port == "" {
+		return ""
+	}
+	host := cfg.FQDN
+	if host == "" {
+		host, _ = os.Hostname()
+	}
+	if host == "" {
+		return ""
+	}
+	return net.JoinHostPort(host, port)
+}
+
+// refreshPeers pulls the control plane's brokered peer list into the client. It
+// is best-effort: a failure just leaves the previous list in place.
+func refreshPeers(ctx context.Context, client *Client, log *slog.Logger) {
+	peers, err := client.ListPeers(ctx)
+	if err != nil {
+		log.Debug("peer list refresh failed", "err", err)
+		return
+	}
+	client.SetPeers(peers)
+	log.Debug("peer relay list refreshed", "count", len(peers))
 }
 
 // ensureEnrolled loads persisted identity, or enrolls using the configured
