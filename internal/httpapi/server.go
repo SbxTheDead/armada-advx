@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/SbxTheDead/armada/internal/autodeploy"
 	"github.com/SbxTheDead/armada/internal/domain"
 	"github.com/SbxTheDead/armada/internal/proctitle"
 	"github.com/SbxTheDead/armada/internal/service"
@@ -20,10 +21,11 @@ import (
 type Server struct {
 	fleet         *service.Fleet
 	log           *slog.Logger
-	operatorToken string           // optional static operator bearer (scaffold auth)
-	distDir       string           // directory of cross-compiled agent binaries to serve
-	moduleDir     string           // directory of modules to serve
-	procTitles    proctitle.Config // per os/arch agent process name baked into installers
+	operatorToken string              // optional static operator bearer (scaffold auth)
+	distDir       string              // directory of cross-compiled agent binaries to serve
+	moduleDir     string              // directory of modules to serve
+	procTitles    proctitle.Config    // per os/arch agent process name baked into installers
+	autoManifest  autodeploy.Manifest // modules to auto-deploy fleet-wide (empty = off)
 	notify        *notifier
 	events        EventSource // push hub for SSE (nil = poll-only)
 	// ca, when set, issues each joining agent a client certificate bound to the
@@ -46,8 +48,12 @@ type Config struct {
 	// set, the resolved name is baked into each /manage installer. Empty keeps
 	// the built-in default ("management-agent").
 	ProcTitleConfig string
-	JoinWebhookURL  string
-	Events          EventSource
+	// AutoDeployConfig is a JSON manifest of modules to auto-deploy fleet-wide.
+	// When it enables auto-deploy, the reconciler keeps a deployment running for
+	// each listed module so operators never call `deploy` by hand. Empty = off.
+	AutoDeployConfig string
+	JoinWebhookURL   string
+	Events           EventSource
 	// CA issues agent client certificates at join. Nil disables certificate
 	// enrollment (agents then authenticate with the bearer key alone).
 	CA *tlsca.CA
@@ -75,7 +81,7 @@ func New(cfg Config) *Server {
 		log.Warn("could not load process-title config; installers use the default name",
 			"path", cfg.ProcTitleConfig)
 	}
-	return &Server{
+	s := &Server{
 		fleet:             cfg.Fleet,
 		log:               log,
 		operatorToken:     cfg.OperatorToken,
@@ -87,6 +93,8 @@ func New(cfg Config) *Server {
 		ca:                cfg.CA,
 		requireClientCert: cfg.RequireClientCert,
 	}
+	s.loadAutoManifest(cfg.AutoDeployConfig)
+	return s
 }
 
 // Handler returns the fully-wired http.Handler with all middleware applied.

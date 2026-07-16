@@ -51,6 +51,14 @@ type Deployment struct {
 	Selector string   `json:"selector"`
 	Total    int      `json:"total"`
 
+	// Auto marks a deployment created and maintained by the auto-deploy
+	// reconciler (from the modules manifest) rather than an explicit operator
+	// `deploy` call. AutoKey is the manifest signature it was built from, so the
+	// reconciler can detect a changed spec and replace it. Both are empty for
+	// manual deployments, which the reconciler never touches.
+	Auto    bool   `json:"auto,omitempty"`
+	AutoKey string `json:"auto_key,omitempty"`
+
 	CreatedAt time.Time  `json:"created_at"`
 	RemovedAt *time.Time `json:"removed_at,omitempty"`
 }

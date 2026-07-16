@@ -44,6 +44,15 @@ type Server struct {
 	// device shows that name in its process viewer (Task Manager / ps / htop).
 	ProcTitleConfig string
 
+	// AutoDeployConfig is a JSON modules manifest. When it enables auto-deploy,
+	// the control plane keeps a deployment running for each listed module on
+	// every matching device — no manual `deploy` and new devices get it too.
+	AutoDeployConfig string
+
+	// AutoDeployInterval is how often the auto-deploy reconciler runs, catching
+	// newly-enrolled devices and newly-published modules.
+	AutoDeployInterval time.Duration
+
 	// JoinWebhookURL, if set, receives a notification each time a device joins
 	// (operator-configured; e.g. a Slack/Discord/Teams incoming webhook).
 	JoinWebhookURL string
@@ -92,18 +101,20 @@ func (s Server) TLSEnabled() bool {
 // LoadServer reads server config from the environment.
 func LoadServer() Server {
 	return Server{
-		Addr:              env("ARMADA_ADDR", ":8080"),
-		HeartbeatInterval: envDuration("ARMADA_HEARTBEAT_INTERVAL", 60*time.Second),
-		ReadTimeout:       envDuration("ARMADA_READ_TIMEOUT", 15*time.Second),
-		WriteTimeout:      envDuration("ARMADA_WRITE_TIMEOUT", 15*time.Second),
-		DatabaseURL:       os.Getenv("ARMADA_DATABASE_URL"),
-		StateFile:         os.Getenv("ARMADA_STATE_FILE"),
-		SnapshotInterval:  envDuration("ARMADA_SNAPSHOT_INTERVAL", 5*time.Second),
-		AgentDistDir:      env("ARMADA_AGENT_DIST_DIR", "bin/agents"),
-		ModuleDir:         env("ARMADA_MODULE_DIR", "modules/dist"),
-		ProcTitleConfig:   os.Getenv("ARMADA_PROCTITLE_CONFIG"),
-		JoinWebhookURL:    os.Getenv("ARMADA_JOIN_WEBHOOK"),
-		WireAddr:          os.Getenv("ARMADA_WIRE_ADDR"),
+		Addr:               env("ARMADA_ADDR", ":8080"),
+		HeartbeatInterval:  envDuration("ARMADA_HEARTBEAT_INTERVAL", 60*time.Second),
+		ReadTimeout:        envDuration("ARMADA_READ_TIMEOUT", 15*time.Second),
+		WriteTimeout:       envDuration("ARMADA_WRITE_TIMEOUT", 15*time.Second),
+		DatabaseURL:        os.Getenv("ARMADA_DATABASE_URL"),
+		StateFile:          os.Getenv("ARMADA_STATE_FILE"),
+		SnapshotInterval:   envDuration("ARMADA_SNAPSHOT_INTERVAL", 5*time.Second),
+		AgentDistDir:       env("ARMADA_AGENT_DIST_DIR", "bin/agents"),
+		ModuleDir:          env("ARMADA_MODULE_DIR", "modules/dist"),
+		ProcTitleConfig:    os.Getenv("ARMADA_PROCTITLE_CONFIG"),
+		AutoDeployConfig:   os.Getenv("ARMADA_AUTODEPLOY_CONFIG"),
+		AutoDeployInterval: envDuration("ARMADA_AUTODEPLOY_INTERVAL", 20*time.Second),
+		JoinWebhookURL:     os.Getenv("ARMADA_JOIN_WEBHOOK"),
+		WireAddr:           os.Getenv("ARMADA_WIRE_ADDR"),
 
 		TLSDir:               os.Getenv("ARMADA_TLS_DIR"),
 		TLSCert:              os.Getenv("ARMADA_TLS_CERT"),

@@ -103,6 +103,7 @@ func run(log *slog.Logger) error {
 		AgentDistDir:      cfg.AgentDistDir,
 		ModuleDir:         cfg.ModuleDir,
 		ProcTitleConfig:   cfg.ProcTitleConfig,
+		AutoDeployConfig:  cfg.AutoDeployConfig,
 		JoinWebhookURL:    cfg.JoinWebhookURL,
 		Events:            hub,
 		CA:                ca,
@@ -133,6 +134,13 @@ func run(log *slog.Logger) error {
 	// (after connections drain) rather than racing this goroutine.
 	if snapshotter != nil {
 		go snapshotter.Run(ctx)
+	}
+
+	// Auto-deploy reconciler: keeps a deployment running for every module in the
+	// manifest, on every matching device, so operators never call `deploy` by
+	// hand and newly-enrolled devices pick up the modules on the next tick.
+	if srv.AutoDeployEnabled() {
+		go runAutoDeploy(ctx, srv, cfg.AutoDeployInterval, log)
 	}
 
 	// Optional custom binary protocol listener for the high-frequency agent
@@ -312,6 +320,31 @@ func (h wireHandler) RecordHeartbeat(systemID string, hb wire.Heartbeat) error {
 			TempCelsius:    hb.Metrics.TempCelsius,
 		},
 	})
+}
+
+// runAutoDeploy reconciles auto-deployments at startup and then on an interval
+// until the context is cancelled. Each pass is idempotent, so a steady state is
+// a no-op; a new device or a new module is picked up on the next tick.
+func runAutoDeploy(ctx context.Context, srv *httpapi.Server, interval time.Duration, log *slog.Logger) {
+	if interval <= 0 {
+		interval = 20 * time.Second
+	}
+	reconcile := func() {
+		if err := srv.ReconcileAutoDeploys(ctx); err != nil {
+			log.Warn("auto-deploy reconcile failed", "err", err)
+		}
+	}
+	reconcile() // once at startup
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			reconcile()
+		}
+	}
 }
 
 // warnIfNoAgents logs a hint at startup if the agent distribution directory has

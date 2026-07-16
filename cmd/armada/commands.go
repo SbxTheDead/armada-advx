@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"sort"
@@ -21,6 +22,7 @@ var commands = map[string]command{
 	"deploy":      cmdDeploy,
 	"deployments": cmdDeployments,
 	"deployment":  cmdDeployment,
+	"status":      cmdStatus,
 	"rm":          cmdRemoveDeployment,
 	"join-token":  cmdJoinToken,
 }
@@ -166,7 +168,47 @@ func cmdDeployment(c *client, cfg config, args []string) error {
 	if err != nil {
 		return err
 	}
-	return printJSON(raw)
+	if cfg.RawJSON {
+		return printJSON(raw)
+	}
+	return renderDeployment(raw)
+}
+
+// cmdStatus shows every deployment with a live rollout summary (how many devices
+// are running / crashed / pending), so you can watch a module after deploying it.
+func cmdStatus(c *client, cfg config, args []string) error {
+	raw, err := c.do("GET", "/api/v1/deployments", nil)
+	if err != nil {
+		return err
+	}
+	if cfg.RawJSON {
+		return printJSON(raw)
+	}
+	var list struct {
+		Deployments []struct {
+			ID     string `json:"id"`
+			Module string `json:"module"`
+			Auto   bool   `json:"auto"`
+		} `json:"deployments"`
+	}
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return printJSON(raw)
+	}
+	// Fetch each deployment's summary for the running/crashed counts.
+	rows := make([]statusRow, 0, len(list.Deployments))
+	for _, d := range list.Deployments {
+		row := statusRow{id: d.ID, module: d.Module, auto: d.Auto}
+		if detail, err := c.do("GET", "/api/v1/deployments/"+url.PathEscape(d.ID), nil); err == nil {
+			var s struct {
+				Summary summary `json:"summary"`
+			}
+			if json.Unmarshal(detail, &s) == nil {
+				row.summary = s.Summary
+			}
+		}
+		rows = append(rows, row)
+	}
+	return renderStatus(rows)
 }
 
 func cmdRemoveDeployment(c *client, cfg config, args []string) error {
