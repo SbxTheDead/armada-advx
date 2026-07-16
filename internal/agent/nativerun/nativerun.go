@@ -10,12 +10,16 @@ package nativerun
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
+
+	"github.com/SbxTheDead/armada/internal/agent/ephemeral"
 )
 
 // Result mirrors the other runners so the task loop can treat runtimes alike.
@@ -32,8 +36,9 @@ type Runner struct {
 // New returns a Runner with a default timeout.
 func New() *Runner { return &Runner{Timeout: 5 * time.Minute} }
 
-// Run writes bin to a temp file, makes it executable, and runs it with args,
-// capturing combined output.
+// Run writes bin to an ephemeral (RAM-backed where possible) executable and runs
+// it with args, capturing combined output. If the RAM-backed location can't
+// execute (e.g. a noexec tmpfs), it falls back once to the OS temp dir.
 func (rn *Runner) Run(ctx context.Context, bin []byte, args []string) (Result, error) {
 	timeout := rn.Timeout
 	if timeout <= 0 {
@@ -42,7 +47,17 @@ func (rn *Runner) Run(ctx context.Context, bin []byte, args []string) (Result, e
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	dir, err := os.MkdirTemp("", "armada-native-*")
+	res, err := rn.runIn(ctx, ephemeral.Dir(), bin, args)
+	// A RAM-backed dir mounted noexec fails to exec; retry from the default
+	// temp dir once before giving up.
+	if err != nil && ephemeral.Dir() != "" && isExecDenied(err) {
+		return rn.runIn(ctx, "", bin, args)
+	}
+	return res, err
+}
+
+func (rn *Runner) runIn(ctx context.Context, baseDir string, bin []byte, args []string) (Result, error) {
+	dir, err := os.MkdirTemp(baseDir, "armada-native-*")
 	if err != nil {
 		return Result{}, fmt.Errorf("temp dir: %w", err)
 	}
@@ -67,4 +82,10 @@ func (rn *Runner) Run(ctx context.Context, bin []byte, args []string) (Result, e
 		return Result{Output: string(out)}, fmt.Errorf("run native module: %w", err)
 	}
 	return Result{ExitCode: code, Output: string(out)}, nil
+}
+
+// isExecDenied reports whether an error looks like the filesystem refused to
+// execute (noexec mount / permission), warranting a fallback location.
+func isExecDenied(err error) bool {
+	return errors.Is(err, os.ErrPermission) || strings.Contains(err.Error(), "permission denied") || strings.Contains(err.Error(), "exec format error")
 }

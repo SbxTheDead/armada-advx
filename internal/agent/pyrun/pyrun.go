@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/SbxTheDead/armada/internal/agent/ephemeral"
 )
 
 // Result is the outcome of running a Python module.
@@ -57,7 +59,9 @@ func (rn *Runner) Run(ctx context.Context, script []byte, args []string) (Result
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	dir, err := os.MkdirTemp("", "armada-py-*")
+	// RAM-backed where available (spares flash, faster); scripts don't need to
+	// be marked executable, so noexec tmpfs is not a concern here.
+	dir, err := os.MkdirTemp(ephemeral.Dir(), "armada-py-*")
 	if err != nil {
 		return Result{}, fmt.Errorf("temp dir: %w", err)
 	}
