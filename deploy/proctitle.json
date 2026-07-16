@@ -1,0 +1,33 @@
+{
+  "_comment": "Process name the agent shows in htop/ps/top, resolved per platform. Precedence: os_arch > arch > os > default. Point the agent at this file with ARMADA_PROCTITLE_CONFIG=/path/to/proctitle.json. Edit the values; keep keys as Go GOOS/GOARCH names.",
+
+  "default": "MANAGEMENT AGENT",
+
+  "os": {
+    "linux": "MANAGEMENT AGENT",
+    "windows": "MANAGEMENT AGENT",
+    "darwin": "MANAGEMENT AGENT",
+    "freebsd": "MANAGEMENT AGENT",
+    "openbsd": "MANAGEMENT AGENT",
+    "netbsd": "MANAGEMENT AGENT"
+  },
+
+  "arch": {
+    "amd64": "MANAGEMENT AGENT",
+    "arm64": "MANAGEMENT AGENT",
+    "arm": "MANAGEMENT AGENT",
+    "386": "MANAGEMENT AGENT",
+    "riscv64": "MANAGEMENT AGENT",
+    "ppc64le": "MANAGEMENT AGENT",
+    "s390x": "MANAGEMENT AGENT",
+    "mips64le": "MANAGEMENT AGENT",
+    "mipsle": "MANAGEMENT AGENT",
+    "loong64": "MANAGEMENT AGENT"
+  },
+
+  "os_arch": {
+    "linux/amd64": "MANAGEMENT AGENT",
+    "linux/arm64": "MANAGEMENT AGENT",
+    "windows/amd64": "MANAGEMENT AGENT"
+  }
+}

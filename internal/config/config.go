@@ -91,6 +91,7 @@ type Agent struct {
 	ModuleCacheDir    string // where the agent caches downloaded modules
 	PythonInterpreter string // override Python interpreter for .py modules
 	WireAddr          string // if set, send heartbeats over the binary protocol
+	ProcTitleConfig   string // path to a JSON mapping os/arch -> process name
 	HeartbeatInterval time.Duration
 	InventoryInterval time.Duration
 	TaskPollInterval  time.Duration
@@ -108,6 +109,7 @@ func LoadAgent() Agent {
 		ModuleCacheDir:    env("ARMADA_MODULE_CACHE", "armada-modules"),
 		PythonInterpreter: os.Getenv("ARMADA_PYTHON"),
 		WireAddr:          os.Getenv("ARMADA_WIRE_ADDR"),
+		ProcTitleConfig:   os.Getenv("ARMADA_PROCTITLE_CONFIG"),
 		HeartbeatInterval: envDuration("ARMADA_HEARTBEAT_INTERVAL", 60*time.Second),
 		InventoryInterval: envDuration("ARMADA_INVENTORY_INTERVAL", 30*time.Minute),
 		TaskPollInterval:  envDuration("ARMADA_TASK_POLL_INTERVAL", 10*time.Second),

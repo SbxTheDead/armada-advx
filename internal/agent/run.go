@@ -34,7 +34,8 @@ type state struct {
 // periodic inventory until the context is cancelled.
 func Run(ctx context.Context, cfg config.Agent, log *slog.Logger, version string) error {
 	// Present a stable, recognizable name to process viewers (htop/ps/top).
-	setProcTitle(ProcTitle)
+	// The name can be organized per OS/arch in a JSON config file.
+	setProcTitle(resolveProcTitle(cfg.ProcTitleConfig, ProcTitle))
 
 	client := NewClient(cfg.ServerURL, cfg.APIKey, version)
 
