@@ -14,11 +14,11 @@ AGENT_TARGETS := \
 	windows/amd64 windows/arm64 windows/386 \
 	freebsd/amd64 openbsd/amd64 netbsd/amd64
 
-.PHONY: all build server cli agent test vet cover clean agents
+.PHONY: all build server cli agent relay test vet cover clean agents
 
 all: build
 
-build: server cli agent
+build: server cli agent relay
 
 server:
 	go build -trimpath -ldflags "$(LDFLAGS)" -o $(BINDIR)/armada-server ./cmd/armada-server
@@ -28,6 +28,9 @@ cli:
 
 agent:
 	go build -trimpath -ldflags "$(LDFLAGS)" -o $(BINDIR)/armada-agent ./cmd/armada-agent
+
+relay:
+	go build -trimpath -ldflags "$(LDFLAGS)" -o $(BINDIR)/armada-relay ./cmd/armada-relay
 
 test:
 	go test ./...

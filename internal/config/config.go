@@ -55,6 +55,26 @@ func LoadServer() Server {
 	}
 }
 
+// Relay holds the configuration for a relay node: agents connect to it instead
+// of directly to the control plane, and it forwards their traffic upstream (to
+// the control plane or a parent relay), caching module downloads.
+type Relay struct {
+	Addr        string        // listen address for downstream agents
+	Upstream    string        // control-plane or parent-relay base URL
+	ModuleCache string        // dir for cached module/binary downloads
+	Timeout     time.Duration // upstream request timeout (non-streaming)
+}
+
+// LoadRelay reads relay config from the environment.
+func LoadRelay() Relay {
+	return Relay{
+		Addr:        env("ARMADA_RELAY_ADDR", ":8090"),
+		Upstream:    env("ARMADA_RELAY_UPSTREAM", "http://localhost:8080"),
+		ModuleCache: env("ARMADA_RELAY_CACHE", "relay-cache"),
+		Timeout:     envDuration("ARMADA_RELAY_TIMEOUT", 30*time.Second),
+	}
+}
+
 // Agent holds the management-agent configuration.
 type Agent struct {
 	ServerURL         string
