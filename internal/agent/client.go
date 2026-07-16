@@ -90,6 +90,20 @@ func (c *Client) CompleteTask(ctx context.Context, taskID string, exitCode int, 
 	return c.do(ctx, http.MethodPost, "/agent/v1/tasks/"+taskID+"/result", body, true, nil)
 }
 
+// OpenEventStream opens a long-lived SSE connection for push wakes. The caller
+// owns closing resp.Body. A dedicated client with no timeout is used so the
+// stream is not torn down by the request timeout.
+func (c *Client) OpenEventStream(ctx context.Context) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/agent/v1/events", nil)
+	if err != nil {
+		return nil, fmt.Errorf("build request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+c.apiKey)
+	req.Header.Set("Accept", "text/event-stream")
+	stream := &http.Client{Timeout: 0}
+	return stream.Do(req)
+}
+
 // FetchModule downloads a Python module's bytes by name.
 func (c *Client) FetchModule(ctx context.Context, name string) ([]byte, error) {
 	return c.fetchModule(ctx, "/agent/v1/modules/"+name)

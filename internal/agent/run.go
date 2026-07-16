@@ -61,6 +61,10 @@ func Run(ctx context.Context, cfg config.Agent, log *slog.Logger, version string
 	sendHeartbeat(ctx, client, st.SystemID, log)
 	pollAndRunTasks(ctx, client, rs, log)
 
+	// Push: hold an SSE connection and run tasks the instant they're dispatched.
+	// The task ticker below remains a fallback if push is unavailable.
+	go streamEvents(ctx, client, rs, log)
+
 	for {
 		select {
 		case <-ctx.Done():

@@ -74,6 +74,9 @@ func (f *Fleet) RunModule(ctx context.Context, tenantID, module string, runtime 
 		if err := f.work.CreateTask(ctx, task); err != nil {
 			return nil, err
 		}
+		// Wake the device to claim it now (push); harmless if it's offline —
+		// the task waits and is delivered on its next poll/reconnect.
+		f.notifier.NotifyTask(tenantID, s.ID)
 	}
 	return job, nil
 }

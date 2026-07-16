@@ -148,3 +148,13 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 	w.bytes += n
 	return n, err
 }
+
+// Flush and Unwrap forward streaming support to the underlying writer so
+// wrapped handlers (e.g. the SSE push endpoint) can flush and set deadlines.
+func (w *statusWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }

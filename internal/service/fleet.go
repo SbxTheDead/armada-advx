@@ -35,6 +35,9 @@ type Fleet struct {
 	now Clock
 	id  IDGen
 
+	// notifier pushes "task available" wakes to agents (default: no-op).
+	notifier Notifier
+
 	// heartbeatInterval is the agents' expected beacon period, used to derive
 	// health. Configurable so different fleets can tune liveness sensitivity.
 	heartbeatInterval time.Duration
@@ -49,6 +52,7 @@ type Fleet struct {
 type Options struct {
 	Now               Clock
 	IDGen             IDGen
+	Notifier          Notifier
 	HeartbeatInterval time.Duration
 	MaxRetries        int
 	BackoffBase       time.Duration
@@ -65,6 +69,7 @@ func NewFleet(systems store.SystemStore, joinTokens store.JoinTokenStore, identi
 		work:              work,
 		now:               opts.Now,
 		id:                opts.IDGen,
+		notifier:          opts.Notifier,
 		heartbeatInterval: opts.HeartbeatInterval,
 		maxRetries:        opts.MaxRetries,
 		backoffBase:       opts.BackoffBase,
@@ -84,6 +89,9 @@ func NewFleet(systems store.SystemStore, joinTokens store.JoinTokenStore, identi
 	}
 	if f.backoffMax <= 0 {
 		f.backoffMax = 10 * time.Minute
+	}
+	if f.notifier == nil {
+		f.notifier = nopNotifier{}
 	}
 	return f
 }

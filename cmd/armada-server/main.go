@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/SbxTheDead/armada/internal/config"
+	"github.com/SbxTheDead/armada/internal/eventbus"
 	"github.com/SbxTheDead/armada/internal/httpapi"
 	"github.com/SbxTheDead/armada/internal/service"
 	"github.com/SbxTheDead/armada/internal/store/memory"
@@ -42,7 +43,13 @@ func run(log *slog.Logger) error {
 		log.Warn("ARMADA_DATABASE_URL set but the PostgreSQL adapter is not yet wired; using in-memory store")
 	}
 
+	// Push hub: wakes agents the instant a task is created (SSE). Zero-dep,
+	// single-node; swap for a broker adapter behind the same Notifier interface
+	// for multi-node scale.
+	hub := eventbus.New()
+
 	fleet := service.NewFleet(db.Systems, db.JoinTokens, db.Identities, db.Telemetry, db.Work, service.Options{
+		Notifier:          hub,
 		HeartbeatInterval: cfg.HeartbeatInterval,
 		MaxRetries:        cfg.TaskRetries,
 		BackoffBase:       cfg.TaskBackoffBase,
@@ -56,6 +63,7 @@ func run(log *slog.Logger) error {
 		AgentDistDir:   cfg.AgentDistDir,
 		ModuleDir:      cfg.ModuleDir,
 		JoinWebhookURL: cfg.JoinWebhookURL,
+		Events:         hub,
 	})
 	warnIfNoAgents(log, cfg.AgentDistDir)
 

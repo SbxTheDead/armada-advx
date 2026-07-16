@@ -22,6 +22,7 @@ type Server struct {
 	distDir       string // directory of cross-compiled agent binaries to serve
 	moduleDir     string // directory of modules to serve
 	notify        *notifier
+	events        EventSource // push hub for SSE (nil = poll-only)
 }
 
 // Config configures the HTTP server.
@@ -32,6 +33,7 @@ type Config struct {
 	AgentDistDir   string
 	ModuleDir      string
 	JoinWebhookURL string
+	Events         EventSource
 }
 
 // New builds a Server.
@@ -55,6 +57,7 @@ func New(cfg Config) *Server {
 		distDir:       distDir,
 		moduleDir:     moduleDir,
 		notify:        newNotifier(cfg.JoinWebhookURL),
+		events:        cfg.Events,
 	}
 }
 
@@ -105,6 +108,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /agent/v1/tasks", ag(http.HandlerFunc(s.handleClaimTasks)))
 	mux.Handle("POST /agent/v1/tasks/{id}/result", ag(http.HandlerFunc(s.handleTaskResult)))
 	mux.Handle("GET /agent/v1/modules/{name}", ag(http.HandlerFunc(s.handleDownloadModule)))
+	mux.Handle("GET /agent/v1/events", ag(http.HandlerFunc(s.handleEvents))) // SSE push
 
 	// Middleware chain (outermost first): recover -> log -> routes.
 	return s.recoverer(s.logRequests(mux))
