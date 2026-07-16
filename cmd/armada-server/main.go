@@ -9,7 +9,9 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -17,10 +19,12 @@ import (
 	"time"
 
 	"github.com/SbxTheDead/armada/internal/config"
+	"github.com/SbxTheDead/armada/internal/domain"
 	"github.com/SbxTheDead/armada/internal/eventbus"
 	"github.com/SbxTheDead/armada/internal/httpapi"
 	"github.com/SbxTheDead/armada/internal/service"
 	"github.com/SbxTheDead/armada/internal/store/memory"
+	"github.com/SbxTheDead/armada/internal/wire"
 )
 
 func main() {
@@ -78,6 +82,21 @@ func run(log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// Optional custom binary protocol listener for the high-frequency agent
+	// channel (auth + heartbeat), alongside REST.
+	if cfg.WireAddr != "" {
+		ln, err := net.Listen("tcp", cfg.WireAddr)
+		if err != nil {
+			return fmt.Errorf("wire listen: %w", err)
+		}
+		go func() {
+			log.Info("armada-server wire protocol listening", "addr", cfg.WireAddr)
+			if err := wire.Serve(ctx, ln, wireHandler{fleet}, log); err != nil {
+				log.Error("wire server error", "err", err)
+			}
+		}()
+	}
+
 	errCh := make(chan error, 1)
 	go func() {
 		log.Info("armada-server listening", "addr", cfg.Addr)
@@ -95,6 +114,39 @@ func run(log *slog.Logger) error {
 		defer cancel()
 		return httpServer.Shutdown(shutdownCtx)
 	}
+}
+
+// wireHandler adapts the Fleet service to the binary-protocol Handler interface,
+// keeping the wire package free of service/domain imports.
+type wireHandler struct{ fleet *service.Fleet }
+
+func (h wireHandler) Authenticate(apiKey string) (systemID, tenantID string, err error) {
+	id, err := h.fleet.AuthenticateAgent(context.Background(), apiKey)
+	if err != nil {
+		return "", "", err
+	}
+	return id.SystemID, id.TenantID, nil
+}
+
+func (h wireHandler) RecordHeartbeat(tenantID, systemID string, hb wire.Heartbeat) error {
+	return h.fleet.RecordHeartbeat(context.Background(), tenantID, &domain.Heartbeat{
+		SystemID:     systemID,
+		AgentVersion: hb.AgentVersion,
+		Uptime:       hb.Uptime,
+		Problem:      hb.Problem,
+		Message:      hb.Message,
+		Metrics: domain.Metrics{
+			CPUPercent:     hb.Metrics.CPUPercent,
+			MemUsedBytes:   hb.Metrics.MemUsedBytes,
+			MemTotalBytes:  hb.Metrics.MemTotalBytes,
+			DiskUsedBytes:  hb.Metrics.DiskUsedBytes,
+			DiskTotalBytes: hb.Metrics.DiskTotalBytes,
+			Load1:          hb.Metrics.Load1,
+			NetRxBytes:     hb.Metrics.NetRxBytes,
+			NetTxBytes:     hb.Metrics.NetTxBytes,
+			TempCelsius:    hb.Metrics.TempCelsius,
+		},
+	})
 }
 
 // warnIfNoAgents logs a hint at startup if the agent distribution directory has

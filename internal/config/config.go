@@ -36,6 +36,10 @@ type Server struct {
 	// JoinWebhookURL, if set, receives a notification each time a device joins
 	// (operator-configured; e.g. a Slack/Discord/Teams incoming webhook).
 	JoinWebhookURL string
+
+	// WireAddr, if set, enables the custom binary protocol listener (TCP) for
+	// the high-frequency agent channel alongside REST.
+	WireAddr string
 }
 
 // LoadServer reads server config from the environment.
@@ -52,6 +56,7 @@ func LoadServer() Server {
 		TaskBackoffBase:   envDuration("ARMADA_TASK_BACKOFF_BASE", 15*time.Second),
 		TaskBackoffMax:    envDuration("ARMADA_TASK_BACKOFF_MAX", 10*time.Minute),
 		JoinWebhookURL:    os.Getenv("ARMADA_JOIN_WEBHOOK"),
+		WireAddr:          os.Getenv("ARMADA_WIRE_ADDR"),
 	}
 }
 
@@ -85,6 +90,7 @@ type Agent struct {
 	StatePath         string // where the agent persists its identity
 	ModuleCacheDir    string // where the agent caches downloaded modules
 	PythonInterpreter string // override Python interpreter for .py modules
+	WireAddr          string // if set, send heartbeats over the binary protocol
 	HeartbeatInterval time.Duration
 	InventoryInterval time.Duration
 	TaskPollInterval  time.Duration
@@ -101,6 +107,7 @@ func LoadAgent() Agent {
 		StatePath:         env("ARMADA_AGENT_STATE", "armada-agent.json"),
 		ModuleCacheDir:    env("ARMADA_MODULE_CACHE", "armada-modules"),
 		PythonInterpreter: os.Getenv("ARMADA_PYTHON"),
+		WireAddr:          os.Getenv("ARMADA_WIRE_ADDR"),
 		HeartbeatInterval: envDuration("ARMADA_HEARTBEAT_INTERVAL", 60*time.Second),
 		InventoryInterval: envDuration("ARMADA_INVENTORY_INTERVAL", 30*time.Minute),
 		TaskPollInterval:  envDuration("ARMADA_TASK_POLL_INTERVAL", 10*time.Second),

@@ -14,6 +14,7 @@ import (
 	"github.com/SbxTheDead/armada/internal/agent/pyrun"
 	"github.com/SbxTheDead/armada/internal/config"
 	"github.com/SbxTheDead/armada/internal/domain"
+	"github.com/SbxTheDead/armada/internal/wire"
 )
 
 // ProcTitle is the name the agent presents to process viewers (htop, ps, top)
@@ -47,6 +48,18 @@ func Run(ctx context.Context, cfg config.Agent, log *slog.Logger, version string
 	// Send an inventory snapshot immediately, then on its own slower cadence.
 	sendInventory(ctx, client, st.SystemID, log)
 
+	// Heartbeat channel: prefer the custom binary protocol if configured.
+	beater := &heartbeater{http: client, systemID: st.SystemID, version: version}
+	if cfg.WireAddr != "" {
+		if wc, err := wire.Dial(ctx, cfg.WireAddr, st.APIKey, version); err != nil {
+			log.Warn("wire connect failed; using HTTP heartbeats", "err", err)
+		} else {
+			log.Info("heartbeat channel: binary protocol (wire)", "addr", cfg.WireAddr)
+			beater.wire = wc
+			defer wc.Close()
+		}
+	}
+
 	rs := runners{py: pyrun.New(cfg.PythonInterpreter), native: nativerun.New()}
 
 	hbTicker := time.NewTicker(cfg.HeartbeatInterval)
@@ -58,7 +71,7 @@ func Run(ctx context.Context, cfg config.Agent, log *slog.Logger, version string
 
 	// Fire one heartbeat right away so the system flips healthy without waiting
 	// a full interval, and check for any queued tasks immediately.
-	sendHeartbeat(ctx, client, st.SystemID, log)
+	beater.send(ctx, log)
 	pollAndRunTasks(ctx, client, rs, log)
 
 	// Push: hold an SSE connection and run tasks the instant they're dispatched.
@@ -71,7 +84,7 @@ func Run(ctx context.Context, cfg config.Agent, log *slog.Logger, version string
 			log.Info("agent shutting down")
 			return nil
 		case <-hbTicker.C:
-			sendHeartbeat(ctx, client, st.SystemID, log)
+			beater.send(ctx, log)
 		case <-invTicker.C:
 			sendInventory(ctx, client, st.SystemID, log)
 		case <-taskTicker.C:
@@ -123,17 +136,6 @@ func ensureEnrolled(ctx context.Context, cfg config.Agent, client *Client, log *
 		log.Warn("could not persist agent state; will re-enroll on restart", "err", err)
 	}
 	return st, nil
-}
-
-func sendHeartbeat(ctx context.Context, client *Client, systemID string, log *slog.Logger) {
-	hb := domain.Heartbeat{
-		SystemID: systemID,
-		Uptime:   int64(time.Since(processStart).Seconds()),
-		Metrics:  collectMetrics(),
-	}
-	if err := client.SendHeartbeat(ctx, hb); err != nil {
-		log.Warn("heartbeat failed", "err", err)
-	}
 }
 
 func sendInventory(ctx context.Context, client *Client, systemID string, log *slog.Logger) {
