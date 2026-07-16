@@ -14,7 +14,7 @@ AGENT_TARGETS := \
 	windows/amd64 windows/arm64 windows/386 \
 	freebsd/amd64 openbsd/amd64 netbsd/amd64
 
-.PHONY: all build server cli agent relay test vet cover clean agents
+.PHONY: all build server server-nats cli agent relay test test-nats vet cover clean agents
 
 all: build
 
@@ -22,6 +22,13 @@ build: server cli agent relay
 
 server:
 	go build -trimpath -ldflags "$(LDFLAGS)" -o $(BINDIR)/armada-server ./cmd/armada-server
+
+# Control plane with NATS task dispatch compiled in, for multi-node deployments
+# where a job created on one node must wake an agent connected to another. This
+# is the only build that pulls a third-party dependency; the default `server`
+# target stays standard-library-only and dispatches in-process.
+server-nats:
+	go build -tags nats -trimpath -ldflags "$(LDFLAGS)" -o $(BINDIR)/armada-server ./cmd/armada-server
 
 cli:
 	go build -trimpath -ldflags "$(LDFLAGS)" -o $(BINDIR)/armada ./cmd/armada
@@ -35,8 +42,13 @@ relay:
 test:
 	go test ./...
 
+# Also compile and exercise the NATS dispatch adapter.
+test-nats:
+	go test -tags nats ./...
+
 vet:
 	go vet ./...
+	go vet -tags nats ./...
 
 cover:
 	go test -coverprofile=coverage.out ./...

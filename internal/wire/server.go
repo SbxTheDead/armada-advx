@@ -2,7 +2,9 @@ package wire
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -20,9 +22,21 @@ type Handler interface {
 	RecordHeartbeat(tenantID, systemID string, hb Heartbeat) error
 }
 
+// Options tunes the wire server.
+type Options struct {
+	// RequireClientCert enforces mTLS: the connection must be TLS and the peer
+	// certificate's subject must match the system its API key resolves to. Pass
+	// a TLS listener (tls.NewListener) to Serve when this is set.
+	RequireClientCert bool
+}
+
 // Serve accepts connections on ln and handles the wire protocol until ctx is
 // cancelled. Each connection: one Hello (auth), then any number of Heartbeats.
-func Serve(ctx context.Context, ln net.Listener, h Handler, log *slog.Logger) error {
+//
+// Serve is transport-agnostic: hand it a tls.Listener and the whole binary
+// channel is encrypted and (with opts.RequireClientCert) mutually authenticated.
+// The framing itself carries no security properties — TLS supplies them.
+func Serve(ctx context.Context, ln net.Listener, h Handler, log *slog.Logger, opts Options) error {
 	go func() {
 		<-ctx.Done()
 		_ = ln.Close()
@@ -35,11 +49,29 @@ func Serve(ctx context.Context, ln net.Listener, h Handler, log *slog.Logger) er
 			}
 			return err
 		}
-		go handleConn(ctx, conn, h, log)
+		go handleConn(ctx, conn, h, log, opts)
 	}
 }
 
-func handleConn(ctx context.Context, conn net.Conn, h Handler, log *slog.Logger) {
+// verifyPeer checks the mTLS binding between the TLS peer certificate and the
+// authenticated system. The chain is already verified by crypto/tls against the
+// listener's client CA pool; this confirms the certificate names this system.
+func verifyPeer(conn net.Conn, systemID string) error {
+	tc, ok := conn.(*tls.Conn)
+	if !ok {
+		return errors.New("connection is not TLS")
+	}
+	peers := tc.ConnectionState().PeerCertificates
+	if len(peers) == 0 {
+		return errors.New("no client certificate presented")
+	}
+	if cn := peers[0].Subject.CommonName; cn != systemID {
+		return fmt.Errorf("certificate subject %q does not match system %q", cn, systemID)
+	}
+	return nil
+}
+
+func handleConn(ctx context.Context, conn net.Conn, h Handler, log *slog.Logger, opts Options) {
 	defer conn.Close()
 
 	// First frame must be Hello, within a short deadline.
@@ -61,6 +93,16 @@ func handleConn(ctx context.Context, conn net.Conn, h Handler, log *slog.Logger)
 	if err != nil {
 		_ = WriteFrame(conn, TypeHelloAck, HelloAck{OK: false, Message: "unauthorized"}.Encode())
 		return
+	}
+	// mTLS: the API key alone is not enough — the connection must also carry a
+	// CA-issued certificate naming this system. By now the TLS handshake has
+	// completed (we already read the Hello frame off the connection).
+	if opts.RequireClientCert {
+		if err := verifyPeer(conn, systemID); err != nil {
+			log.Warn("wire mTLS check failed", "system_id", systemID, "err", err)
+			_ = WriteFrame(conn, TypeHelloAck, HelloAck{OK: false, Message: "client certificate required"}.Encode())
+			return
+		}
 	}
 	if err := WriteFrame(conn, TypeHelloAck, HelloAck{OK: true, SystemID: systemID}.Encode()); err != nil {
 		return

@@ -52,6 +52,11 @@ internal/
   store/                persistence ports (interfaces)
     memory/             in-memory adapter (default; used by tests)
   httpapi/              REST transport adapter (server side)
+  wire/                 custom binary protocol (agent heartbeat channel)
+  tlsca/                internal CA: TLS/mTLS identities for both transports
+  eventbus/             in-process push hub (SSE task wakes)
+  dispatch/             cross-node task-wake bridge (NATS; -tags nats)
+  signing/              Ed25519 module signing/verification
   opclient/             operator REST client (used by the CLI)
   agent/                agent run loop + control-plane client
     inventory/          read-only host inventory collector
@@ -166,6 +171,78 @@ the Docker image bakes every target in automatically.
 
 ---
 
+## Encrypted transport (TLS + mTLS)
+
+Both channels — the REST API and the binary wire protocol — run over TLS, and
+agents authenticate with **mutual TLS**: a client certificate the control plane
+issues to each device at join.
+
+Turn it on with one setting. The control plane provisions its own CA and server
+certificate on first boot and reuses them afterwards:
+
+```bash
+ARMADA_TLS_DIR=/var/lib/armada/tls \
+ARMADA_TLS_HOSTS=armada.example.com,10.0.0.5 \
+ARMADA_TLS_REQUIRE_CLIENT_CERT=true \
+ARMADA_OPERATOR_TOKEN=op-secret \
+./bin/armada-server
+```
+
+Or provision the material explicitly, which is the same thing scripted:
+
+```bash
+armada tls init --host armada.example.com,10.0.0.5   # writes tls/{ca,server}.{crt,key}
+```
+
+Agents need no certificate ceremony. At join, the agent generates a keypair,
+sends only a CSR, and receives back a client certificate naming the system it
+was assigned plus the CA to verify the control plane — both persisted in its
+`0600` state file. The private key never leaves the device.
+
+### What this buys you
+
+| Property | How |
+| -------- | --- |
+| Nobody can read agent traffic | TLS 1.2+ on REST *and* the binary channel |
+| Nobody can tamper with a task in flight | TLS integrity, plus [module signing](#signing-modules-optional-recommended) |
+| A stolen API key is not enough | The key must arrive on a connection presenting that system's certificate |
+| A device can't impersonate another | The CA names the certificate; a device's requested subject is ignored |
+| Agents can't be MITM'd | They verify the control plane against the CA pinned at join |
+
+The bearer API key still exists and is still checked — mTLS is layered on top of
+it, not instead of it. Both must agree, and they are bound to the same system.
+
+> **Why TLS rather than a custom encrypted protocol:** a binary wire format is an
+> efficiency choice and carries no security properties on its own — the previous
+> plaintext wire channel was *less* protected than HTTPS. Confidentiality,
+> integrity, and peer authentication are exactly what TLS provides, in an
+> audited standard-library implementation. Armada keeps its compact binary
+> framing for telemetry and runs it *over* TLS, rather than reinventing the
+> cryptography.
+
+Onboarding stays reachable without a certificate — a new device does not have
+one yet — so `/agent/v1/join`, `/manage...`, and `/healthz` accept certless
+connections while every authenticated agent route demands mTLS.
+
+| Env (server) | Purpose |
+| ------------ | ------- |
+| `ARMADA_TLS_DIR` | Provision + reuse CA and server cert here (the one-setting path) |
+| `ARMADA_TLS_HOSTS` | DNS names/IPs the server is reached at (SANs) |
+| `ARMADA_TLS_REQUIRE_CLIENT_CERT` | Enforce mTLS on agent routes |
+| `ARMADA_TLS_CERT` / `ARMADA_TLS_KEY` | Bring your own server certificate |
+| `ARMADA_TLS_CA_CERT` / `ARMADA_TLS_CA_KEY` | Bring your own CA (the key signs agent certs) |
+
+| Env (agent + CLI) | Purpose |
+| ----------------- | ------- |
+| `ARMADA_TLS_CA_CERT` | Trust anchor. Agents learn it at join; the **CLI must be given it** (or `--ca-cert`) to talk to a TLS control plane |
+| `ARMADA_TLS_CLIENT_CERT` / `ARMADA_TLS_CLIENT_KEY` | Pre-issued client cert, for agents enrolled out of band (CLI: `--client-cert` / `--client-key`) |
+| `ARMADA_TLS_INSECURE` | Skip verification — **development only** (CLI: `--insecure`) |
+
+Need a certificate outside enrollment (a relay, a test rig)?
+`armada tls issue-client --cn <system-id> --tenant <tenant>`.
+
+---
+
 ## Running work on devices (modules)
 
 Beyond seeing devices, you can *act* on them by running **modules** — small
@@ -252,6 +329,8 @@ armada jobs get|watch    <id>
 armada modules
 armada keygen                                         # generate an Ed25519 module-signing keypair
 armada module sign       <file|dir> [--key <private-key>]   # sign artifacts (or ARMADA_SIGNING_KEY)
+armada tls init          --host <dns,ip,...> [--dir tls] [--ca-ttl D] [--cert-ttl D]
+armada tls issue-client  --cn <system-id> [--tenant <id>] [--dir tls] [--out .] [--ttl D]
 armada monitor           [--interval 5s] [--once] [--region --health ...]
 armada version
 ```
@@ -321,6 +400,10 @@ Unauthenticated: `GET /healthz`, `GET /readyz`, `GET /manage...` (install).
 - Modules can be **Ed25519-signed**; agents configured with the trusted public
   key (`ARMADA_MODULE_PUBKEYS`) refuse to run anything unsigned or tampered, so
   a compromised control plane or relay cannot push arbitrary code to the fleet.
+- Both transports run over **TLS**, and agents authenticate with **mTLS** using a
+  certificate issued at join. The certificate subject is bound to the system its
+  API key resolves to, so a leaked key cannot be replayed from another machine.
+  See [Encrypted transport](#encrypted-transport-tls--mtls).
 - The scaffold's operator auth (static token + `X-Tenant-ID`) is the seam where
   full OAuth2/OIDC + RBAC plugs in without touching the service layer.
 
@@ -367,6 +450,48 @@ sudo systemctl daemon-reload && sudo systemctl enable --now armada-server
 
 Both register the server to launch at startup and persist state across reboots.
 
+### Multi-node dispatch (NATS)
+
+Task dispatch is **push-based**: creating a job wakes the target agents
+immediately rather than waiting for their next poll. On a single control-plane
+node that happens in-process, with zero dependencies, and needs no configuration.
+
+Scaling past one node introduces a gap: an agent holds its push connection to
+exactly one node, but the job targeting it may be created on any node. Point the
+fleet at NATS and every wake fans out to all nodes; whichever one holds that
+agent's connection delivers it.
+
+```bash
+make server-nats                                   # build with the NATS adapter
+ARMADA_NATS_URL=nats://nats.internal:4222 ./bin/armada-server
+```
+
+```
+  operator ──▶ node A  (creates job, publishes wake)
+                  │
+                NATS
+               ╱      ╲
+          node A       node B ──▶ agent  (holds its stream; delivers)
+```
+
+| Env | Purpose |
+| --- | ------- |
+| `ARMADA_NATS_URL` | NATS endpoint. Unset = in-process dispatch (single node) |
+| `ARMADA_NATS_SUBJECT_PREFIX` | Namespace subjects on a shared cluster (default `armada`) |
+
+The adapter sits behind the same `Notifier` interface the in-process hub
+implements, so nothing in the service layer knows which is in use. It is
+compiled in only with `-tags nats` (`make server-nats`) — **the default build
+remains standard-library-only**, and a single-node fleet pays nothing for it. A
+binary built without it will refuse to start with `ARMADA_NATS_URL` set rather
+than silently falling back to poll-only.
+
+If NATS goes away, dispatch degrades rather than breaking: wakes are still
+delivered to agents on the local node, the connection retries forever, and the
+agent poll ticker remains the backstop everywhere else. Wakes carry no payload —
+the task is still fetched over the authenticated API — so a duplicate or lost
+wake costs at most one poll interval, never a lost job.
+
 ### Cross-compiling agents
 
 The agent is pure Go and cross-compiles to the full architecture matrix
@@ -405,15 +530,19 @@ detection, systemd/OpenRC/Scheduled-Task), `MANAGEMENT AGENT` process name,
 modules are native C binaries or Python scripts, run per-device with results
 returned), **durable snapshot persistence** (RAM-speed store that survives
 restarts/reboots via `ARMADA_STATE_FILE`), **Ed25519 module signing** (agents
-refuse unsigned/tampered modules when a trusted key is configured), Docker
-packaging, cross-compilation across the architecture matrix. Zero external
-dependencies (standard library only).
+refuse unsigned/tampered modules when a trusted key is configured),
+**encrypted transport** (TLS on both REST and the binary channel, with mTLS
+client certificates issued to each agent at join and bound to its system),
+**push-based dispatch** (in-process by default; NATS for multi-node fan-out via
+`make server-nats`), Docker packaging, cross-compilation across the architecture
+matrix. The default build has zero external dependencies (standard library
+only); NATS is the single opt-in dependency, compiled in with `-tags nats`.
 
 Designed-for and next up (adapter-layer work, no core changes):
 
 - PostgreSQL store adapter (schema already in `migrations/`) + Redis cache
-- NATS for job dispatch; the job system (schedule/queue/retry/cancel)
 - gRPC transport alongside REST; Go/Python SDKs
 - OAuth2/OIDC + RBAC operator auth; audit log
+- Certificate rotation + revocation (CRL/OCSP) for long-lived fleets
 - Prometheus metrics + OpenTelemetry tracing
 - Approved-maintenance-task execution + file upload/download with resume

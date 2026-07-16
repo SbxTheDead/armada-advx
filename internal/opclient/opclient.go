@@ -6,6 +6,7 @@ package opclient
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -32,6 +33,10 @@ type Config struct {
 	Token    string
 	TenantID string
 	Timeout  time.Duration
+	// TLS, when set, verifies a control plane serving TLS from a private CA and
+	// presents an operator client certificate if the fleet enforces mTLS. Nil
+	// leaves verification to the host's root store.
+	TLS *tls.Config
 }
 
 // New builds an operator client.
@@ -40,11 +45,17 @@ func New(cfg Config) *Client {
 	if timeout <= 0 {
 		timeout = 15 * time.Second
 	}
+	httpClient := &http.Client{Timeout: timeout}
+	if cfg.TLS != nil {
+		t := http.DefaultTransport.(*http.Transport).Clone()
+		t.TLSClientConfig = cfg.TLS
+		httpClient.Transport = t
+	}
 	return &Client{
 		baseURL:  cfg.BaseURL,
 		token:    cfg.Token,
 		tenantID: cfg.TenantID,
-		http:     &http.Client{Timeout: timeout},
+		http:     httpClient,
 	}
 }
 

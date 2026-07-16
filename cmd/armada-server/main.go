@@ -8,6 +8,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -19,11 +20,13 @@ import (
 	"time"
 
 	"github.com/SbxTheDead/armada/internal/config"
+	"github.com/SbxTheDead/armada/internal/dispatch"
 	"github.com/SbxTheDead/armada/internal/domain"
 	"github.com/SbxTheDead/armada/internal/eventbus"
 	"github.com/SbxTheDead/armada/internal/httpapi"
 	"github.com/SbxTheDead/armada/internal/service"
 	"github.com/SbxTheDead/armada/internal/store/memory"
+	"github.com/SbxTheDead/armada/internal/tlsca"
 	"github.com/SbxTheDead/armada/internal/wire"
 )
 
@@ -61,13 +64,34 @@ func run(log *slog.Logger) error {
 		log.Warn("no ARMADA_STATE_FILE set; fleet state is in-memory only and is lost on restart")
 	}
 
-	// Push hub: wakes agents the instant a task is created (SSE). Zero-dep,
-	// single-node; swap for a broker adapter behind the same Notifier interface
-	// for multi-node scale.
+	// Encrypted transport. TLS is what gives both channels confidentiality,
+	// integrity, and peer authentication; the binary wire format carries no
+	// security properties of its own.
+	tlsCfg, ca, err := setupTLS(cfg, log)
+	if err != nil {
+		return err
+	}
+
+	// Push hub: wakes agents the instant a task is created (SSE). Zero-dep and
+	// single-node on its own; with ARMADA_NATS_URL the same wakes fan across
+	// every control-plane node behind the identical Notifier interface.
 	hub := eventbus.New()
+	var notifier service.Notifier = hub
+	if cfg.NATSURL != "" {
+		bridge, err := dispatch.Connect(cfg.NATSURL, cfg.NATSSubjectPrefix, hub, log)
+		if err != nil {
+			return fmt.Errorf("task dispatch: %w", err)
+		}
+		defer bridge.Close()
+		notifier = bridge
+		log.Info("task dispatch: NATS (multi-node)",
+			"url", cfg.NATSURL, "subject_prefix", cfg.NATSSubjectPrefix)
+	} else {
+		log.Info("task dispatch: in-process push hub (single node)")
+	}
 
 	fleet := service.NewFleet(db.Systems, db.JoinTokens, db.Identities, db.Telemetry, db.Work, service.Options{
-		Notifier:          hub,
+		Notifier:          notifier,
 		HeartbeatInterval: cfg.HeartbeatInterval,
 		MaxRetries:        cfg.TaskRetries,
 		BackoffBase:       cfg.TaskBackoffBase,
@@ -75,13 +99,15 @@ func run(log *slog.Logger) error {
 	})
 
 	srv := httpapi.New(httpapi.Config{
-		Fleet:          fleet,
-		Logger:         log,
-		OperatorToken:  os.Getenv("ARMADA_OPERATOR_TOKEN"),
-		AgentDistDir:   cfg.AgentDistDir,
-		ModuleDir:      cfg.ModuleDir,
-		JoinWebhookURL: cfg.JoinWebhookURL,
-		Events:         hub,
+		Fleet:             fleet,
+		Logger:            log,
+		OperatorToken:     os.Getenv("ARMADA_OPERATOR_TOKEN"),
+		AgentDistDir:      cfg.AgentDistDir,
+		ModuleDir:         cfg.ModuleDir,
+		JoinWebhookURL:    cfg.JoinWebhookURL,
+		Events:            hub,
+		CA:                ca,
+		RequireClientCert: cfg.TLSRequireClientCert,
 	})
 	warnIfNoAgents(log, cfg.AgentDistDir)
 
@@ -90,6 +116,7 @@ func run(log *slog.Logger) error {
 		Handler:      srv.Handler(),
 		ReadTimeout:  cfg.ReadTimeout,
 		WriteTimeout: cfg.WriteTimeout,
+		TLSConfig:    tlsCfg,
 	}
 
 	// Graceful shutdown on SIGINT/SIGTERM.
@@ -104,15 +131,21 @@ func run(log *slog.Logger) error {
 	}
 
 	// Optional custom binary protocol listener for the high-frequency agent
-	// channel (auth + heartbeat), alongside REST.
+	// channel (auth + heartbeat), alongside REST. It is TLS-wrapped whenever
+	// REST is, so the two channels have identical security properties.
 	if cfg.WireAddr != "" {
 		ln, err := net.Listen("tcp", cfg.WireAddr)
 		if err != nil {
 			return fmt.Errorf("wire listen: %w", err)
 		}
+		if tlsCfg != nil {
+			ln = tls.NewListener(ln, tlsCfg)
+		}
 		go func() {
-			log.Info("armada-server wire protocol listening", "addr", cfg.WireAddr)
-			if err := wire.Serve(ctx, ln, wireHandler{fleet}, log); err != nil {
+			log.Info("armada-server wire protocol listening",
+				"addr", cfg.WireAddr, "tls", tlsCfg != nil, "mtls", cfg.TLSRequireClientCert)
+			if err := wire.Serve(ctx, ln, wireHandler{fleet}, log,
+				wire.Options{RequireClientCert: cfg.TLSRequireClientCert}); err != nil {
 				log.Error("wire server error", "err", err)
 			}
 		}()
@@ -120,8 +153,18 @@ func run(log *slog.Logger) error {
 
 	errCh := make(chan error, 1)
 	go func() {
-		log.Info("armada-server listening", "addr", cfg.Addr)
-		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		scheme := "http"
+		if tlsCfg != nil {
+			scheme = "https"
+		}
+		log.Info("armada-server listening",
+			"addr", cfg.Addr, "scheme", scheme, "mtls", cfg.TLSRequireClientCert)
+		// Certificates come from TLSConfig, so the paths here are empty.
+		serve := httpServer.ListenAndServe
+		if tlsCfg != nil {
+			serve = func() error { return httpServer.ListenAndServeTLS("", "") }
+		}
+		if err := serve(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
 	}()
@@ -148,6 +191,89 @@ func run(log *slog.Logger) error {
 		}
 		return err
 	}
+}
+
+// setupTLS resolves the control plane's TLS material and returns the listener
+// configuration plus the CA used to issue agent client certificates at join.
+// It returns (nil, nil, nil) when TLS is not configured.
+//
+// Material comes either from ARMADA_TLS_DIR — provisioned on first boot and
+// reused thereafter — or from explicit cert/key/CA paths for operators with
+// their own PKI. Explicit paths win over the directory.
+func setupTLS(cfg config.Server, log *slog.Logger) (*tls.Config, *tlsca.CA, error) {
+	if !cfg.TLSEnabled() {
+		if cfg.TLSRequireClientCert {
+			return nil, nil, errors.New("ARMADA_TLS_REQUIRE_CLIENT_CERT is set but TLS is not configured; set ARMADA_TLS_DIR (or ARMADA_TLS_CERT/ARMADA_TLS_KEY)")
+		}
+		log.Warn("TLS is not configured: agent and operator traffic is UNENCRYPTED. Set ARMADA_TLS_DIR to enable it")
+		return nil, nil, nil
+	}
+
+	files := tlsca.Files{
+		CACert:     cfg.TLSCACert,
+		CAKey:      cfg.TLSCAKey,
+		ServerCert: cfg.TLSCert,
+		ServerKey:  cfg.TLSKey,
+	}
+	if cfg.TLSDir != "" {
+		provisioned, err := tlsca.EnsureFiles(cfg.TLSDir, cfg.TLSHosts, cfg.TLSCATTL, cfg.TLSCertTTL)
+		if err != nil {
+			return nil, nil, fmt.Errorf("provision TLS material: %w", err)
+		}
+		log.Info("TLS material ready", "dir", cfg.TLSDir, "hosts", cfg.TLSHosts)
+		// Explicit settings override the provisioned defaults.
+		if files.CACert == "" {
+			files.CACert = provisioned.CACert
+		}
+		if files.CAKey == "" {
+			files.CAKey = provisioned.CAKey
+		}
+		if files.ServerCert == "" {
+			files.ServerCert = provisioned.ServerCert
+		}
+		if files.ServerKey == "" {
+			files.ServerKey = provisioned.ServerKey
+		}
+	}
+	if files.ServerCert == "" || files.ServerKey == "" {
+		return nil, nil, errors.New("TLS requires both ARMADA_TLS_CERT and ARMADA_TLS_KEY (or ARMADA_TLS_DIR)")
+	}
+
+	certPEM, err := os.ReadFile(files.ServerCert)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read server certificate: %w", err)
+	}
+	keyPEM, err := os.ReadFile(files.ServerKey)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read server key: %w", err)
+	}
+
+	// The CA doubles as the client-certificate trust anchor and, when its key is
+	// present, as the issuer for joining agents.
+	var caCertPEM []byte
+	if files.CACert != "" {
+		if caCertPEM, err = os.ReadFile(files.CACert); err != nil {
+			return nil, nil, fmt.Errorf("read CA certificate: %w", err)
+		}
+	}
+	var ca *tlsca.CA
+	if files.CACert != "" && files.CAKey != "" {
+		if ca, err = tlsca.LoadCAFiles(files.CACert, files.CAKey); err != nil {
+			return nil, nil, fmt.Errorf("load CA: %w", err)
+		}
+	}
+	if cfg.TLSRequireClientCert {
+		if ca == nil {
+			return nil, nil, errors.New("mTLS requires a CA certificate and key so agents can be issued client certificates at join (ARMADA_TLS_DIR, or ARMADA_TLS_CA_CERT + ARMADA_TLS_CA_KEY)")
+		}
+		log.Info("mTLS enforced: agents must present a client certificate matching their system")
+	}
+
+	tlsCfg, err := tlsca.ServerTLS(certPEM, keyPEM, caCertPEM)
+	if err != nil {
+		return nil, nil, err
+	}
+	return tlsCfg, ca, nil
 }
 
 // wireHandler adapts the Fleet service to the binary-protocol Handler interface,

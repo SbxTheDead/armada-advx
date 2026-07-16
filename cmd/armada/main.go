@@ -54,6 +54,8 @@ func main() {
 		err = runModule(ctx, os.Args[2:])
 	case "keygen":
 		err = runKeygen(ctx, os.Args[2:])
+	case "tls":
+		err = runTLS(ctx, os.Args[2:])
 	case "monitor":
 		err = runMonitor(ctx, os.Args[2:])
 	case "version", "--version", "-v":
@@ -88,6 +90,8 @@ Commands:
   modules            List modules the control plane can dispatch
   keygen             Generate a module-signing keypair (Ed25519)
   module sign        Sign a module file/dir with the private key
+  tls init           Provision the control plane's CA + server certificate
+  tls issue-client   Issue a client certificate out of band (agents get one at join)
   monitor            Live health + metrics view of the fleet
   version            Print the CLI version
 

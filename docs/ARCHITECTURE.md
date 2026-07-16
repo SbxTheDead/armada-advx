@@ -97,6 +97,11 @@ Swapping REST for gRPC, or in-memory for PostgreSQL, touches only an adapter.
 | `internal/store`    | persistence **ports** (interfaces) |
 | `internal/store/memory` | in-memory adapter (default; substrate for tests) |
 | `internal/httpapi`  | REST transport: routing, middleware, handlers, `/manage` self-install, installer templates |
+| `internal/wire`     | custom binary protocol for the agent heartbeat channel (framing only; TLS supplies security) |
+| `internal/tlsca`    | internal CA — mints the TLS/mTLS identities both transports use |
+| `internal/eventbus` | in-process push hub: SSE task wakes (default `Notifier`) |
+| `internal/dispatch` | cross-node wake bridge over NATS (`-tags nats`); same `Notifier` port |
+| `internal/signing`  | Ed25519 module signing / verification |
 | `internal/opclient` | operator REST client used by the CLI |
 | `internal/config`   | env-driven configuration for server + agent |
 | `internal/agent`    | agent run loop, control-plane client, machine-id, proc-title |
@@ -179,6 +184,15 @@ GIN indexes on tags/labels). Wiring it is a pure adapter addition.
 All operator routes require `Authorization: Bearer <operator-token>` +
 `X-Tenant-ID`. Agent routes require the device bearer key, except `join` (the key
 in the body authorizes) and `/manage` (unauthenticated installer).
+
+When TLS is configured every route is served over it, and with
+`ARMADA_TLS_REQUIRE_CLIENT_CERT` the authenticated agent routes additionally
+require a client certificate whose subject matches the system the bearer key
+resolves to. The listener uses `VerifyClientCertIfGiven` rather than
+`RequireAndVerifyClientCert`, because `join`, `/manage`, and `/healthz` must stay
+reachable by devices that do not have a certificate yet (and by plain `wget`);
+the requirement is therefore enforced per-route in middleware, once the peer
+chain is known, instead of at the listener.
 
 **Operator API**
 
@@ -271,11 +285,30 @@ Implemented:
 - Agents can only act on **their own** system (server forces the authenticated
   identity onto heartbeat/inventory/task-result; a device can't post another's).
 - Path-traversal guards on module/binary names; request body size caps.
+- **TLS on both transports** (REST and the binary `wire` channel), TLS 1.2 floor,
+  from an internal CA (`internal/tlsca`) provisioned on first boot.
+- **mTLS agent authentication**: at join the device generates a keypair and sends
+  a CSR; the control plane signs it into a client certificate naming the system
+  *it* assigned (the CSR's own subject is discarded, so a device cannot name
+  itself into another identity). Authenticated agent routes then require both the
+  bearer key **and** a certificate whose subject matches the system that key
+  resolves to — a leaked key alone is not replayable, because the matching
+  private key never leaves the device.
+- **Ed25519 module signing**: agents with `ARMADA_MODULE_PUBKEYS` refuse modules
+  that are unsigned or tampered, so a compromised control plane or relay cannot
+  push arbitrary code.
+
+A note on the binary protocol: `internal/wire` is a wire *format*, not a security
+mechanism. Framing bytes compactly hides nothing from an attacker. Confidentiality,
+integrity, and peer authentication come from running that framing over TLS —
+which is why the wire listener is a `tls.Listener` and enforces the same
+certificate/identity binding as the REST middleware, rather than carrying any
+bespoke cryptography of its own.
 
 Deferred (documented, for production hardening):
 - OAuth2/OIDC + RBAC operator auth (current static-token + `X-Tenant-ID` is the seam).
-- Module signing + allowlist + execution sandbox + approval gate for `run`.
-- TLS termination (Caddy is the intended reverse proxy).
+- Certificate rotation and revocation (CRL/OCSP) for long-lived fleets.
+- Module allowlist + execution sandbox + approval gate for `run` (signing is done).
 
 ---
 
@@ -283,14 +316,27 @@ Deferred (documented, for production hardening):
 
 **Server:** `ARMADA_ADDR`, `ARMADA_OPERATOR_TOKEN`, `ARMADA_HEARTBEAT_INTERVAL`,
 `ARMADA_READ_TIMEOUT`, `ARMADA_WRITE_TIMEOUT`, `ARMADA_DATABASE_URL` (reserved),
-`ARMADA_AGENT_DIST_DIR`, `ARMADA_MODULE_DIR`.
+`ARMADA_AGENT_DIST_DIR`, `ARMADA_MODULE_DIR`, `ARMADA_STATE_FILE`,
+`ARMADA_SNAPSHOT_INTERVAL`, `ARMADA_WIRE_ADDR`, `ARMADA_JOIN_WEBHOOK`.
+*Transport security:* `ARMADA_TLS_DIR`, `ARMADA_TLS_HOSTS`,
+`ARMADA_TLS_REQUIRE_CLIENT_CERT`, `ARMADA_TLS_CERT`, `ARMADA_TLS_KEY`,
+`ARMADA_TLS_CA_CERT`, `ARMADA_TLS_CA_KEY`, `ARMADA_TLS_CA_TTL`,
+`ARMADA_TLS_CERT_TTL`. *Dispatch:* `ARMADA_NATS_URL`,
+`ARMADA_NATS_SUBJECT_PREFIX` (both require `-tags nats`).
 
 **Agent:** `ARMADA_SERVER_URL`, `ARMADA_JOIN_TOKEN`, `ARMADA_MACHINE_ID`,
 `ARMADA_FQDN`, `ARMADA_API_KEY`, `ARMADA_AGENT_STATE`, `ARMADA_PYTHON`,
+`ARMADA_WIRE_ADDR`, `ARMADA_PROCTITLE_CONFIG`, `ARMADA_MODULE_PUBKEYS`,
 `ARMADA_HEARTBEAT_INTERVAL`, `ARMADA_INVENTORY_INTERVAL`, `ARMADA_TASK_POLL_INTERVAL`.
+*Transport security:* `ARMADA_TLS_CA_CERT`, `ARMADA_TLS_CLIENT_CERT`,
+`ARMADA_TLS_CLIENT_KEY`, `ARMADA_TLS_INSECURE` — normally unnecessary, since the
+agent learns the CA and receives its client certificate at join.
 
 **CLI:** `ARMADA_SERVER_URL`, `ARMADA_OPERATOR_TOKEN`, `ARMADA_TENANT_ID`
-(overridable per command with `--server/--token/--tenant`).
+(overridable per command with `--server/--token/--tenant`), plus
+`ARMADA_TLS_CA_CERT`, `ARMADA_TLS_CLIENT_CERT`, `ARMADA_TLS_CLIENT_KEY`,
+`ARMADA_TLS_INSECURE` (`--ca-cert/--client-cert/--client-key/--insecure`). The
+CLI must be given the CA to talk to a TLS control plane.
 
 ---
 
@@ -323,13 +369,15 @@ All flows have also been driven end-to-end against a running server/agent.
 
 The next update (broker push, task state machine, batching) fits the existing seams:
 
-1. **Message broker (NATS/Kafka push) instead of polling.** Agents acquire work
-   through `client.ClaimTasks` → `WorkStore.ClaimPendingForSystem` today. Push
-   swaps the HTTP poll for a broker subscription while `WorkStore` remains the
-   source of truth: add a `Notifier` port that `RunModule` publishes to after
-   `CreateTask`, and give the agent a broker-subscription adapter (per-system /
-   per-tag subject) in place of the task ticker. Because acquisition is already
-   behind one interface, this is an adapter swap, not a rewrite.
+1. **Message broker push instead of polling.** ✅ *Landed.* `RunModule` publishes
+   to a `Notifier` port after `CreateTask`; `WorkStore` stays the source of truth
+   and the agent still fetches the task over the authenticated API, so a wake
+   carries no payload and is idempotent. Two adapters satisfy the port:
+   `internal/eventbus` (in-process, zero-dep, single node — the default, wired to
+   SSE) and `internal/dispatch` (NATS, `-tags nats`), which fans each wake to
+   every control-plane node so the node holding an agent's stream can deliver it.
+   The poll ticker remains as the backstop. As predicted, this was an adapter
+   swap: the service layer is unchanged and unaware of which is in use.
 2. **Task state machine + retries/backoff.** `TaskStatus` currently has
    pending/dispatched/succeeded/failed and `Job` has none. Extend the enum
    (Scheduled/Deferred/InProgress/Completed/Failed/Canceled), add retry-count +

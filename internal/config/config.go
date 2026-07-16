@@ -48,9 +48,45 @@ type Server struct {
 	// (operator-configured; e.g. a Slack/Discord/Teams incoming webhook).
 	JoinWebhookURL string
 
-	// WireAddr, if set, enables the custom binary protocol listener (TCP) for
-	// the high-frequency agent channel alongside REST.
+	// WireAddr, if set, enables the custom binary protocol listener for the
+	// high-frequency agent channel alongside REST. It is TLS-wrapped whenever
+	// TLS is enabled, exactly like the REST listener.
 	WireAddr string
+
+	// --- Encrypted transport (TLS/mTLS) ---
+	//
+	// TLSDir is the one-setting path: point it at a directory and the control
+	// plane provisions a CA and a server certificate there on first boot (and
+	// reuses them afterwards), serving HTTPS and issuing each joining agent a
+	// client certificate. Explicit TLSCert/TLSKey/TLSCACert/TLSCAKey override it
+	// for operators bringing their own PKI.
+	TLSDir     string
+	TLSCert    string
+	TLSKey     string
+	TLSCACert  string
+	TLSCAKey   string
+	TLSHosts   []string // SANs for the auto-provisioned server certificate
+	TLSCATTL   time.Duration
+	TLSCertTTL time.Duration
+
+	// TLSRequireClientCert enforces mTLS on the authenticated agent routes: an
+	// agent must present a CA-issued certificate whose subject matches the
+	// system its API key resolves to. Join and /manage stay reachable without a
+	// certificate, since a new device does not have one yet.
+	TLSRequireClientCert bool
+
+	// NATSURL, if set, routes task-dispatch wakes through NATS instead of the
+	// in-process hub, so any control-plane node can wake an agent connected to
+	// any other node. Requires a binary built with -tags nats.
+	NATSURL string
+	// NATSSubjectPrefix namespaces this fleet's subjects on a shared NATS
+	// cluster (default "armada").
+	NATSSubjectPrefix string
+}
+
+// TLSEnabled reports whether the control plane should serve TLS.
+func (s Server) TLSEnabled() bool {
+	return s.TLSDir != "" || (s.TLSCert != "" && s.TLSKey != "")
 }
 
 // LoadServer reads server config from the environment.
@@ -70,6 +106,19 @@ func LoadServer() Server {
 		TaskBackoffMax:    envDuration("ARMADA_TASK_BACKOFF_MAX", 10*time.Minute),
 		JoinWebhookURL:    os.Getenv("ARMADA_JOIN_WEBHOOK"),
 		WireAddr:          os.Getenv("ARMADA_WIRE_ADDR"),
+
+		TLSDir:               os.Getenv("ARMADA_TLS_DIR"),
+		TLSCert:              os.Getenv("ARMADA_TLS_CERT"),
+		TLSKey:               os.Getenv("ARMADA_TLS_KEY"),
+		TLSCACert:            os.Getenv("ARMADA_TLS_CA_CERT"),
+		TLSCAKey:             os.Getenv("ARMADA_TLS_CA_KEY"),
+		TLSHosts:             splitNonEmpty(os.Getenv("ARMADA_TLS_HOSTS")),
+		TLSCATTL:             envDuration("ARMADA_TLS_CA_TTL", 0),
+		TLSCertTTL:           envDuration("ARMADA_TLS_CERT_TTL", 0),
+		TLSRequireClientCert: envBool("ARMADA_TLS_REQUIRE_CLIENT_CERT", false),
+
+		NATSURL:           os.Getenv("ARMADA_NATS_URL"),
+		NATSSubjectPrefix: env("ARMADA_NATS_SUBJECT_PREFIX", "armada"),
 	}
 }
 
@@ -106,6 +155,20 @@ type Agent struct {
 	WireAddr          string   // if set, send heartbeats over the binary protocol
 	ProcTitleConfig   string   // path to a JSON mapping os/arch -> process name
 	ModulePubKeys     []string // trusted module-signing keys; when set, modules must be signed
+
+	// --- Encrypted transport (TLS/mTLS) ---
+	//
+	// TLSCACert is the trust anchor used to verify the control plane. When the
+	// agent enrols over TLS it also receives the CA and its own client
+	// certificate from the join response and persists both in its state file,
+	// so these usually need not be set by hand.
+	TLSCACert     string
+	TLSClientCert string
+	TLSClientKey  string
+	// TLSInsecure disables control-plane verification. Development only: it
+	// defeats the point of TLS by accepting any certificate.
+	TLSInsecure bool
+
 	HeartbeatInterval time.Duration
 	InventoryInterval time.Duration
 	TaskPollInterval  time.Duration
@@ -125,6 +188,10 @@ func LoadAgent() Agent {
 		WireAddr:          os.Getenv("ARMADA_WIRE_ADDR"),
 		ProcTitleConfig:   os.Getenv("ARMADA_PROCTITLE_CONFIG"),
 		ModulePubKeys:     splitNonEmpty(os.Getenv("ARMADA_MODULE_PUBKEYS")),
+		TLSCACert:         os.Getenv("ARMADA_TLS_CA_CERT"),
+		TLSClientCert:     os.Getenv("ARMADA_TLS_CLIENT_CERT"),
+		TLSClientKey:      os.Getenv("ARMADA_TLS_CLIENT_KEY"),
+		TLSInsecure:       envBool("ARMADA_TLS_INSECURE", false),
 		HeartbeatInterval: envDuration("ARMADA_HEARTBEAT_INTERVAL", 60*time.Second),
 		InventoryInterval: envDuration("ARMADA_INVENTORY_INTERVAL", 30*time.Minute),
 		TaskPollInterval:  envDuration("ARMADA_TASK_POLL_INTERVAL", 10*time.Second),
@@ -177,4 +244,17 @@ func envDuration(key string, def time.Duration) time.Duration {
 		return def
 	}
 	return d
+}
+
+func envBool(key string, def bool) bool {
+	v := os.Getenv(key)
+	if v == "" {
+		return def
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "armada: invalid bool for %s=%q, using default %t\n", key, v, def)
+		return def
+	}
+	return b
 }

@@ -2,6 +2,7 @@ package wire
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"net"
 	"sync"
@@ -17,9 +18,23 @@ type Client struct {
 }
 
 // Dial connects to a wire server, authenticates, and returns the client.
-func Dial(ctx context.Context, addr, apiKey, agentVersion string) (*Client, error) {
-	d := net.Dialer{Timeout: 15 * time.Second}
-	conn, err := d.DialContext(ctx, "tcp", addr)
+//
+// When tlsCfg is non-nil the connection is TLS: the agent verifies the control
+// plane against its trust anchor and presents its own client certificate, so
+// the binary channel gets the same confidentiality and mutual authentication as
+// the REST channel. A nil tlsCfg dials plaintext TCP and should only be used on
+// a trusted local network.
+func Dial(ctx context.Context, addr, apiKey, agentVersion string, tlsCfg *tls.Config) (*Client, error) {
+	var (
+		conn net.Conn
+		err  error
+	)
+	netDialer := &net.Dialer{Timeout: 15 * time.Second}
+	if tlsCfg != nil {
+		conn, err = (&tls.Dialer{NetDialer: netDialer, Config: tlsCfg}).DialContext(ctx, "tcp", addr)
+	} else {
+		conn, err = netDialer.DialContext(ctx, "tcp", addr)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("wire dial: %w", err)
 	}

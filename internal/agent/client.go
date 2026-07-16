@@ -7,6 +7,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -18,47 +19,94 @@ import (
 )
 
 // Client talks to armada-server over HTTPS (HTTP in dev). It carries the
-// agent's bearer API key on authenticated calls.
+// agent's bearer API key on authenticated calls and, once enrolled, presents
+// its client certificate for mTLS.
 type Client struct {
 	baseURL string
 	apiKey  string
 	http    *http.Client
+	stream  *http.Client // no timeout: for the long-lived SSE connection
 	version string
+	tlsCfg  *tls.Config
 }
 
-// NewClient constructs a control-plane client.
-func NewClient(baseURL, apiKey, version string) *Client {
-	return &Client{
+// NewClient constructs a control-plane client. A nil tlsCfg leaves TLS to the
+// transport default (plain HTTP when baseURL is http://).
+func NewClient(baseURL, apiKey, version string, tlsCfg *tls.Config) *Client {
+	c := &Client{
 		baseURL: baseURL,
 		apiKey:  apiKey,
 		version: version,
-		http: &http.Client{
-			Timeout: 30 * time.Second,
-		},
 	}
+	c.SetTLS(tlsCfg)
+	return c
+}
+
+// SetTLS swaps the TLS configuration and rebuilds the underlying transports.
+// The agent calls this after enrollment, once the control plane has issued it a
+// client certificate, so subsequent calls authenticate with mTLS.
+func (c *Client) SetTLS(tlsCfg *tls.Config) {
+	c.tlsCfg = tlsCfg
+	c.http = &http.Client{Timeout: 30 * time.Second, Transport: newTransport(tlsCfg)}
+	// A dedicated client with no timeout so the SSE stream is not torn down by
+	// the request timeout.
+	c.stream = &http.Client{Timeout: 0, Transport: newTransport(tlsCfg)}
+}
+
+// TLSConfig returns the client's current TLS configuration (nil when plaintext),
+// so the caller can reuse the same identity on the binary wire channel.
+func (c *Client) TLSConfig() *tls.Config { return c.tlsCfg }
+
+// newTransport clones the stdlib default transport (keeping its connection
+// pooling and proxy behaviour) and applies our TLS configuration.
+func newTransport(tlsCfg *tls.Config) http.RoundTripper {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.TLSClientConfig = tlsCfg
+	return t
 }
 
 // SetAPIKey updates the bearer key after enrollment.
 func (c *Client) SetAPIKey(key string) { c.apiKey = key }
 
+// JoinResult is what a device receives once, at enrollment.
+type JoinResult struct {
+	SystemID string
+	APIKey   string
+	// ClientCertPEM and CACertPEM are populated when the control plane runs an
+	// internal CA: the device's signed client certificate and the trust anchor
+	// to verify the control plane. Empty when certificate enrollment is off.
+	ClientCertPEM string
+	CACertPEM     string
+}
+
 // Join redeems a reusable join token, self-registering the device from its
-// reported facts. Returns the issued system ID and bearer API key.
-func (c *Client) Join(ctx context.Context, joinToken string, facts domain.DeviceFacts) (systemID, apiKey string, err error) {
+// reported facts. csrPEM is optional: when supplied, the control plane signs it
+// into a client certificate bound to the system ID it assigns, which the agent
+// then uses for mTLS. The matching private key never leaves the device.
+func (c *Client) Join(ctx context.Context, joinToken string, facts domain.DeviceFacts, csrPEM string) (JoinResult, error) {
 	if facts.AgentVersion == "" {
 		facts.AgentVersion = c.version
 	}
 	body := struct {
 		JoinToken string `json:"join_token"`
+		CSR       string `json:"csr,omitempty"`
 		domain.DeviceFacts
-	}{JoinToken: joinToken, DeviceFacts: facts}
+	}{JoinToken: joinToken, CSR: csrPEM, DeviceFacts: facts}
 	var resp struct {
-		SystemID string `json:"system_id"`
-		APIKey   string `json:"api_key"`
+		SystemID   string `json:"system_id"`
+		APIKey     string `json:"api_key"`
+		ClientCert string `json:"client_cert"`
+		CACert     string `json:"ca_cert"`
 	}
 	if err := c.do(ctx, http.MethodPost, "/agent/v1/join", body, false, &resp); err != nil {
-		return "", "", err
+		return JoinResult{}, err
 	}
-	return resp.SystemID, resp.APIKey, nil
+	return JoinResult{
+		SystemID:      resp.SystemID,
+		APIKey:        resp.APIKey,
+		ClientCertPEM: resp.ClientCert,
+		CACertPEM:     resp.CACert,
+	}, nil
 }
 
 // SendHeartbeat posts a liveness beacon with current metrics.
@@ -91,8 +139,8 @@ func (c *Client) CompleteTask(ctx context.Context, taskID string, exitCode int, 
 }
 
 // OpenEventStream opens a long-lived SSE connection for push wakes. The caller
-// owns closing resp.Body. A dedicated client with no timeout is used so the
-// stream is not torn down by the request timeout.
+// owns closing resp.Body. It uses the client's no-timeout stream transport so
+// the connection is not torn down by the request timeout.
 func (c *Client) OpenEventStream(ctx context.Context) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/agent/v1/events", nil)
 	if err != nil {
@@ -100,8 +148,7 @@ func (c *Client) OpenEventStream(ctx context.Context) (*http.Response, error) {
 	}
 	req.Header.Set("Authorization", "Bearer "+c.apiKey)
 	req.Header.Set("Accept", "text/event-stream")
-	stream := &http.Client{Timeout: 0}
-	return stream.Do(req)
+	return c.stream.Do(req)
 }
 
 // Module is a fetched module: its bytes and an optional detached signature

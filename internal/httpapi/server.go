@@ -12,6 +12,7 @@ import (
 
 	"github.com/SbxTheDead/armada/internal/domain"
 	"github.com/SbxTheDead/armada/internal/service"
+	"github.com/SbxTheDead/armada/internal/tlsca"
 )
 
 // Server wires the fleet service to an http.Handler.
@@ -23,6 +24,13 @@ type Server struct {
 	moduleDir     string // directory of modules to serve
 	notify        *notifier
 	events        EventSource // push hub for SSE (nil = poll-only)
+	// ca, when set, issues each joining agent a client certificate bound to the
+	// system ID the control plane assigns it (mTLS enrollment).
+	ca *tlsca.CA
+	// requireClientCert enforces mTLS on the authenticated agent routes: the
+	// caller must present a CA-issued certificate whose CN matches the system
+	// its bearer key resolves to.
+	requireClientCert bool
 }
 
 // Config configures the HTTP server.
@@ -34,6 +42,12 @@ type Config struct {
 	ModuleDir      string
 	JoinWebhookURL string
 	Events         EventSource
+	// CA issues agent client certificates at join. Nil disables certificate
+	// enrollment (agents then authenticate with the bearer key alone).
+	CA *tlsca.CA
+	// RequireClientCert enforces mTLS on agent routes. Requires CA to be set and
+	// the listener to be TLS with a client CA pool.
+	RequireClientCert bool
 }
 
 // New builds a Server.
@@ -51,13 +65,15 @@ func New(cfg Config) *Server {
 		moduleDir = "modules/dist"
 	}
 	return &Server{
-		fleet:         cfg.Fleet,
-		log:           log,
-		operatorToken: cfg.OperatorToken,
-		distDir:       distDir,
-		moduleDir:     moduleDir,
-		notify:        newNotifier(cfg.JoinWebhookURL),
-		events:        cfg.Events,
+		fleet:             cfg.Fleet,
+		log:               log,
+		operatorToken:     cfg.OperatorToken,
+		distDir:           distDir,
+		moduleDir:         moduleDir,
+		notify:            newNotifier(cfg.JoinWebhookURL),
+		events:            cfg.Events,
+		ca:                cfg.CA,
+		requireClientCert: cfg.RequireClientCert,
 	}
 }
 

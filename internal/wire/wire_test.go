@@ -87,15 +87,15 @@ func TestServerClient_EndToEnd(t *testing.T) {
 	h := &fakeHandler{beats: make(chan wire.Heartbeat, 1)}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go wire.Serve(ctx, ln, h, discardLogger())
+	go wire.Serve(ctx, ln, h, discardLogger(), wire.Options{})
 
 	// Reject a bad key.
-	if _, err := wire.Dial(ctx, ln.Addr().String(), "bad-key", "1.0"); err == nil {
+	if _, err := wire.Dial(ctx, ln.Addr().String(), "bad-key", "1.0", nil); err == nil {
 		t.Fatal("expected auth rejection for bad key")
 	}
 
 	// Good key connects and heartbeats.
-	c, err := wire.Dial(ctx, ln.Addr().String(), "good-key", "1.0")
+	c, err := wire.Dial(ctx, ln.Addr().String(), "good-key", "1.0", nil)
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}

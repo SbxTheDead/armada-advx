@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -72,6 +74,12 @@ func (s *Server) requireOperator(next http.Handler) http.Handler {
 
 // requireAgent authenticates a management agent by its bearer API key and puts
 // the resolved identity in the request context.
+//
+// When mTLS is enabled the bearer key alone is not sufficient: the caller must
+// also present a CA-issued client certificate whose subject matches the system
+// that key resolves to (see verifyClientCert). The two credentials are bound
+// together, so a leaked API key is useless without the device's private key,
+// which never leaves the device.
 func (s *Server) requireAgent(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		key := bearerToken(r)
@@ -84,9 +92,39 @@ func (s *Server) requireAgent(next http.Handler) http.Handler {
 			writeError(w, http.StatusUnauthorized, "invalid agent credentials")
 			return
 		}
+		if err := s.verifyClientCert(r, id); err != nil {
+			s.log.Warn("agent mTLS check failed",
+				"system_id", id.SystemID, "remote", clientIP(r), "err", err)
+			writeError(w, http.StatusUnauthorized, "client certificate required")
+			return
+		}
 		ctx := context.WithValue(r.Context(), ctxKeyAgent, id)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// verifyClientCert enforces the mTLS binding between the TLS peer certificate
+// and the authenticated agent identity. It is a no-op unless mTLS is enabled.
+//
+// The certificate chain itself is already verified by crypto/tls against the
+// configured client CA pool (VerifyClientCertIfGiven), so reaching here with a
+// peer certificate means it was issued by our CA. What is checked here is that
+// it names *this* system — otherwise any valid agent certificate would work
+// with any stolen API key.
+func (s *Server) verifyClientCert(r *http.Request, id *domain.AgentIdentity) error {
+	if !s.requireClientCert {
+		return nil
+	}
+	if r.TLS == nil {
+		return errors.New("connection is not TLS")
+	}
+	if len(r.TLS.PeerCertificates) == 0 {
+		return errors.New("no client certificate presented")
+	}
+	if cn := r.TLS.PeerCertificates[0].Subject.CommonName; cn != id.SystemID {
+		return fmt.Errorf("certificate subject %q does not match system %q", cn, id.SystemID)
+	}
+	return nil
 }
 
 func agentFrom(ctx context.Context) *domain.AgentIdentity {

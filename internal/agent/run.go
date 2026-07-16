@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -14,6 +15,7 @@ import (
 	"github.com/SbxTheDead/armada/internal/agent/pyrun"
 	"github.com/SbxTheDead/armada/internal/config"
 	"github.com/SbxTheDead/armada/internal/domain"
+	"github.com/SbxTheDead/armada/internal/tlsca"
 	"github.com/SbxTheDead/armada/internal/wire"
 )
 
@@ -25,9 +27,20 @@ var ProcTitle = "MANAGEMENT AGENT"
 
 // state is the small piece of identity the agent persists between runs so it
 // need not re-enroll every restart.
+//
+// It holds the device's whole identity — bearer key plus, when the control
+// plane runs a CA, the mTLS client certificate and the private key that proves
+// it. The file is written 0600 for that reason.
 type state struct {
 	SystemID string `json:"system_id"`
 	APIKey   string `json:"api_key"`
+	// ClientCert/ClientKey are the agent's mTLS credentials, issued at join.
+	// ClientKey is generated on this device and never transmitted.
+	ClientCert string `json:"client_cert,omitempty"`
+	ClientKey  string `json:"client_key,omitempty"`
+	// CACert is the trust anchor for verifying the control plane, learned at
+	// join so a re-install needs no out-of-band certificate distribution.
+	CACert string `json:"ca_cert,omitempty"`
 }
 
 // Run boots the agent: ensure enrollment, then loop sending heartbeats and
@@ -37,25 +50,49 @@ func Run(ctx context.Context, cfg config.Agent, log *slog.Logger, version string
 	// The name can be organized per OS/arch in a JSON config file.
 	setProcTitle(resolveProcTitle(cfg.ProcTitleConfig, ProcTitle))
 
-	client := NewClient(cfg.ServerURL, cfg.APIKey, version)
+	// Bootstrap TLS: trust anchor from config (or the host roots) with no client
+	// certificate yet — enough to verify the control plane while joining.
+	bootstrapTLS, err := bootstrapTLSConfig(cfg)
+	if err != nil {
+		return err
+	}
+	if cfg.TLSInsecure {
+		log.Warn("ARMADA_TLS_INSECURE is set: the control plane's certificate is NOT verified (development only)")
+	}
+	client := NewClient(cfg.ServerURL, cfg.APIKey, version, bootstrapTLS)
 
 	st, err := ensureEnrolled(ctx, cfg, client, log)
 	if err != nil {
 		return err
 	}
 	client.SetAPIKey(st.APIKey)
+
+	// Enrolled TLS: now that we hold a client certificate, present it on every
+	// call so the control plane can authenticate us with mTLS rather than the
+	// bearer key alone.
+	if st.ClientCert != "" && st.ClientKey != "" {
+		enrolledTLS, err := enrolledTLSConfig(cfg, st)
+		if err != nil {
+			return fmt.Errorf("build mTLS config: %w", err)
+		}
+		client.SetTLS(enrolledTLS)
+		log.Info("agent transport: mTLS (client certificate)", "system_id", st.SystemID)
+	}
 	log.Info("agent ready", "system_id", st.SystemID, "server", cfg.ServerURL)
 
 	// Send an inventory snapshot immediately, then on its own slower cadence.
 	sendInventory(ctx, client, st.SystemID, log)
 
-	// Heartbeat channel: prefer the custom binary protocol if configured.
+	// Heartbeat channel: prefer the custom binary protocol if configured. It
+	// reuses the HTTP client's TLS identity, so the binary channel is encrypted
+	// and mutually authenticated on exactly the same terms.
 	beater := &heartbeater{http: client, systemID: st.SystemID, version: version}
 	if cfg.WireAddr != "" {
-		if wc, err := wire.Dial(ctx, cfg.WireAddr, st.APIKey, version); err != nil {
+		if wc, err := wire.Dial(ctx, cfg.WireAddr, st.APIKey, version, client.TLSConfig()); err != nil {
 			log.Warn("wire connect failed; using HTTP heartbeats", "err", err)
 		} else {
-			log.Info("heartbeat channel: binary protocol (wire)", "addr", cfg.WireAddr)
+			log.Info("heartbeat channel: binary protocol (wire)",
+				"addr", cfg.WireAddr, "tls", client.TLSConfig() != nil)
 			beater.wire = wc
 			defer wc.Close()
 		}
@@ -129,17 +166,78 @@ func ensureEnrolled(ctx context.Context, cfg config.Agent, client *Client, log *
 		OS:        runtime.GOOS,
 		Arch:      runtime.GOARCH,
 	}
+	// Generate a keypair and CSR for mTLS enrollment. The private key stays on
+	// this device; only the CSR travels. The control plane ignores the subject
+	// we request and names the certificate after the system it assigns us, so
+	// there is nothing to gain by lying here.
+	csrPEM, keyPEM, err := tlsca.NewCSR(fqdn)
+	if err != nil {
+		return state{}, fmt.Errorf("generate certificate request: %w", err)
+	}
+
 	log.Info("joining fleet with join key", "fqdn", fqdn, "machine_id", shortID(facts.MachineID))
-	systemID, apiKey, err := client.Join(ctx, cfg.JoinToken, facts)
+	res, err := client.Join(ctx, cfg.JoinToken, facts, string(csrPEM))
 	if err != nil {
 		return state{}, fmt.Errorf("join failed: %w", err)
 	}
 
-	st := state{SystemID: systemID, APIKey: apiKey}
+	st := state{SystemID: res.SystemID, APIKey: res.APIKey}
+	if res.ClientCertPEM != "" {
+		st.ClientCert = res.ClientCertPEM
+		st.ClientKey = string(keyPEM)
+		st.CACert = res.CACertPEM
+		log.Info("issued mTLS client certificate", "system_id", res.SystemID)
+	}
 	if err := saveState(cfg.StatePath, st); err != nil {
 		log.Warn("could not persist agent state; will re-enroll on restart", "err", err)
 	}
 	return st, nil
+}
+
+// bootstrapTLSConfig builds the TLS configuration used before enrollment: it
+// verifies the control plane but presents no client certificate (the device
+// does not have one yet — that is what joining is for).
+func bootstrapTLSConfig(cfg config.Agent) (*tls.Config, error) {
+	caPEM, err := readIfSet(cfg.TLSCACert)
+	if err != nil {
+		return nil, fmt.Errorf("read CA certificate: %w", err)
+	}
+	certPEM, err := readIfSet(cfg.TLSClientCert)
+	if err != nil {
+		return nil, fmt.Errorf("read client certificate: %w", err)
+	}
+	keyPEM, err := readIfSet(cfg.TLSClientKey)
+	if err != nil {
+		return nil, fmt.Errorf("read client key: %w", err)
+	}
+	// Nothing configured and no verification override: let the transport decide
+	// (plain HTTP for an http:// server URL, host roots for https://).
+	if len(caPEM) == 0 && len(certPEM) == 0 && !cfg.TLSInsecure {
+		return nil, nil
+	}
+	return tlsca.ClientTLS(caPEM, certPEM, keyPEM, cfg.TLSInsecure)
+}
+
+// enrolledTLSConfig builds the post-enrollment TLS configuration: the client
+// certificate the control plane issued us, and its CA as the trust anchor.
+// An explicitly configured CA file wins over the one learned at join.
+func enrolledTLSConfig(cfg config.Agent, st state) (*tls.Config, error) {
+	caPEM, err := readIfSet(cfg.TLSCACert)
+	if err != nil {
+		return nil, err
+	}
+	if len(caPEM) == 0 {
+		caPEM = []byte(st.CACert)
+	}
+	return tlsca.ClientTLS(caPEM, []byte(st.ClientCert), []byte(st.ClientKey), cfg.TLSInsecure)
+}
+
+// readIfSet reads a file path, treating the empty path as "not configured".
+func readIfSet(path string) ([]byte, error) {
+	if path == "" {
+		return nil, nil
+	}
+	return os.ReadFile(path)
 }
 
 func sendInventory(ctx context.Context, client *Client, systemID string, log *slog.Logger) {
