@@ -11,6 +11,7 @@ import (
 	"net/http"
 
 	"github.com/SbxTheDead/armada/internal/domain"
+	"github.com/SbxTheDead/armada/internal/proctitle"
 	"github.com/SbxTheDead/armada/internal/service"
 	"github.com/SbxTheDead/armada/internal/tlsca"
 )
@@ -19,9 +20,10 @@ import (
 type Server struct {
 	fleet         *service.Fleet
 	log           *slog.Logger
-	operatorToken string // optional static operator bearer (scaffold auth)
-	distDir       string // directory of cross-compiled agent binaries to serve
-	moduleDir     string // directory of modules to serve
+	operatorToken string           // optional static operator bearer (scaffold auth)
+	distDir       string           // directory of cross-compiled agent binaries to serve
+	moduleDir     string           // directory of modules to serve
+	procTitles    proctitle.Config // per os/arch agent process name baked into installers
 	notify        *notifier
 	events        EventSource // push hub for SSE (nil = poll-only)
 	// ca, when set, issues each joining agent a client certificate bound to the
@@ -35,13 +37,17 @@ type Server struct {
 
 // Config configures the HTTP server.
 type Config struct {
-	Fleet          *service.Fleet
-	Logger         *slog.Logger
-	OperatorToken  string
-	AgentDistDir   string
-	ModuleDir      string
-	JoinWebhookURL string
-	Events         EventSource
+	Fleet         *service.Fleet
+	Logger        *slog.Logger
+	OperatorToken string
+	AgentDistDir  string
+	ModuleDir     string
+	// ProcTitleConfig is a JSON file mapping os/arch -> agent process name. When
+	// set, the resolved name is baked into each /manage installer. Empty keeps
+	// the built-in default ("management-agent").
+	ProcTitleConfig string
+	JoinWebhookURL  string
+	Events          EventSource
 	// CA issues agent client certificates at join. Nil disables certificate
 	// enrollment (agents then authenticate with the bearer key alone).
 	CA *tlsca.CA
@@ -64,12 +70,18 @@ func New(cfg Config) *Server {
 	if moduleDir == "" {
 		moduleDir = "modules/dist"
 	}
+	procTitles, ok := proctitle.Load(cfg.ProcTitleConfig)
+	if cfg.ProcTitleConfig != "" && !ok {
+		log.Warn("could not load process-title config; installers use the default name",
+			"path", cfg.ProcTitleConfig)
+	}
 	return &Server{
 		fleet:             cfg.Fleet,
 		log:               log,
 		operatorToken:     cfg.OperatorToken,
 		distDir:           distDir,
 		moduleDir:         moduleDir,
+		procTitles:        procTitles,
 		notify:            newNotifier(cfg.JoinWebhookURL),
 		events:            cfg.Events,
 		ca:                cfg.CA,

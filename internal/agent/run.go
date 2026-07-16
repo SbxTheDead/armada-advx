@@ -49,8 +49,9 @@ type state struct {
 // periodic inventory until the context is cancelled.
 func Run(ctx context.Context, cfg config.Agent, log *slog.Logger, version string) error {
 	// Present a stable, recognizable name to process viewers (htop/ps/top).
-	// The name can be organized per OS/arch in a JSON config file.
-	setProcTitle(resolveProcTitle(cfg.ProcTitleConfig, ProcTitle))
+	// An explicit ARMADA_PROCTITLE (baked in by the installer) wins; otherwise a
+	// local JSON config can organize the name per OS/arch; otherwise the default.
+	setProcTitle(resolveProcTitle(cfg.ProcTitle, cfg.ProcTitleConfig, ProcTitle))
 
 	// Bootstrap TLS: trust anchor from config (or the host roots) with no client
 	// certificate yet — enough to verify the control plane while joining.

@@ -5,7 +5,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+
+	"github.com/SbxTheDead/armada/internal/proctitle"
 )
 
 // This file implements the self-hosting agent distribution: a device runs one
@@ -76,16 +79,71 @@ func externalBaseURL(r *http.Request) string {
 
 func (s *Server) handleInstallScript(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	script := renderInstallScript(externalBaseURL(r), q.Get("token"), q.Get("join"))
+	script := renderInstallScript(externalBaseURL(r), q.Get("token"), q.Get("join"), s.procNameShellCase())
 	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
 	_, _ = w.Write([]byte(script))
 }
 
 func (s *Server) handleInstallPowerShell(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	script := renderInstallPowerShell(externalBaseURL(r), q.Get("token"), q.Get("join"))
+	script := renderInstallPowerShell(externalBaseURL(r), q.Get("token"), q.Get("join"), s.procNamePSSwitch())
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	_, _ = w.Write([]byte(script))
+}
+
+// resolveProcNames returns the display title and safe binary name for a target,
+// preserving the built-in defaults when no proctitle config matches.
+func (s *Server) resolveProcNames(goos, goarch string) (title, binName string) {
+	title = s.procTitles.Resolve(goos, goarch, "")
+	if title == "" {
+		return defaultProcTitle, defaultBinName
+	}
+	return title, proctitle.FileName(title, defaultBinName)
+}
+
+// sortedTargets returns the validTargets keys in deterministic order so the
+// rendered installer is stable across requests.
+func sortedTargets() []string {
+	ts := make([]string, 0, len(validTargets))
+	for t := range validTargets {
+		ts = append(ts, t)
+	}
+	sort.Strings(ts)
+	return ts
+}
+
+// procNameShellCase renders a POSIX `case` over ${GOOS}/${GOARCH} setting
+// PROC_NAME and BIN_NAME for every non-Windows target (Windows uses the PS1).
+func (s *Server) procNameShellCase() string {
+	var b strings.Builder
+	b.WriteString("case \"${GOOS}/${GOARCH}\" in\n")
+	for _, t := range sortedTargets() {
+		goos, goarch, _ := strings.Cut(t, "/")
+		if goos == "windows" {
+			continue
+		}
+		title, bin := s.resolveProcNames(goos, goarch)
+		fmt.Fprintf(&b, "  %s) PROC_NAME=%s; BIN_NAME=%s ;;\n", t, shellQuote(title), shellQuote(bin))
+	}
+	b.WriteString("esac")
+	return b.String()
+}
+
+// procNamePSSwitch renders a PowerShell `switch` over $Arch setting $ProcName
+// and $BinName for every Windows target.
+func (s *Server) procNamePSSwitch() string {
+	var b strings.Builder
+	b.WriteString("switch ($Arch) {\n")
+	for _, t := range sortedTargets() {
+		goos, goarch, _ := strings.Cut(t, "/")
+		if goos != "windows" {
+			continue
+		}
+		title, bin := s.resolveProcNames(goos, goarch)
+		fmt.Fprintf(&b, "  %s { $ProcName = %s; $BinName = %s }\n", psQuote(goarch), psQuote(title), psQuote(bin))
+	}
+	b.WriteString("}")
+	return b.String()
 }
 
 // handleAgentBinary serves an explicit os/arch target.

@@ -2,33 +2,45 @@ package httpapi
 
 import "strings"
 
+// Default process/binary names when no proctitle config matches a target. The
+// display title (Linux argv[0]/comm) may contain spaces; the binary name is the
+// filesystem-safe form macOS/Windows show in their process viewers.
+const (
+	defaultProcTitle = "MANAGEMENT AGENT"
+	defaultBinName   = "management-agent"
+)
+
 // renderInstallScript produces the POSIX installer served at GET /manage.
 //
 // The script:
 //  1. detects OS (uname -s) and CPU arch (uname -m) and maps them to the
 //     matching agent build — the mapping mirrors goarchByAlias exactly;
-//  2. downloads that binary from this server to /usr/local/bin/management-agent;
+//  2. resolves this device's process name from the per-os/arch table baked in by
+//     the control plane, and downloads that binary to /usr/local/bin/<name>;
 //  3. installs a service under whichever init system is present (systemd,
-//     OpenRC, or a plain nohup fallback) with the server URL and enrollment
-//     token baked in;
-//  4. starts it. The agent renames itself to "MANAGEMENT AGENT" in htop/ps.
+//     OpenRC, or a plain nohup fallback) with the server URL, enrollment token,
+//     and process title baked in;
+//  4. starts it. The agent renames itself to the resolved title in htop/ps.
 //
 // serverURL and token are injected server-side. token may be empty, in which
-// case the script expects ARMADA_ENROLL_TOKEN in the environment.
-func renderInstallScript(serverURL, token, join string) string {
+// case the script expects ARMADA_ENROLL_TOKEN in the environment. procCase is a
+// server-rendered shell `case` that sets PROC_NAME and BIN_NAME from GOOS/GOARCH.
+func renderInstallScript(serverURL, token, join, procCase string) string {
 	r := strings.NewReplacer(
 		"__SERVER__", shellQuote(serverURL),
 		"__TOKEN__", shellQuote(token),
 		"__JOIN__", shellQuote(join),
+		"__PROCNAME_CASE__", procCase,
 	)
 	return r.Replace(installShTemplate)
 }
 
-func renderInstallPowerShell(serverURL, token, join string) string {
+func renderInstallPowerShell(serverURL, token, join, procSwitch string) string {
 	r := strings.NewReplacer(
 		"__SERVER__", psQuote(serverURL),
 		"__TOKEN__", psQuote(token),
 		"__JOIN__", psQuote(join),
+		"__PROCNAME_SWITCH__", procSwitch,
 	)
 	return r.Replace(installPs1Template)
 }
@@ -54,9 +66,6 @@ TOKEN=__TOKEN__
 JOIN=__JOIN__
 [ -n "${TOKEN}" ] || TOKEN="${ARMADA_ENROLL_TOKEN:-}"
 [ -n "${JOIN}" ]  || JOIN="${ARMADA_JOIN_TOKEN:-}"
-
-BIN_NAME="management-agent"
-BIN_PATH="/usr/local/bin/${BIN_NAME}"
 
 log() { printf '\033[36m[armada]\033[0m %s\n' "$*"; }
 die() { printf '\033[31m[armada] error:\033[0m %s\n' "$*" >&2; exit 1; }
@@ -93,7 +102,13 @@ case "$ARCH" in
   *) die "unsupported arch: $ARCH" ;;
 esac
 
-log "detected ${GOOS}/${GOARCH}; fetching agent from ${SERVER}"
+# --- resolve this device's process name (organized per os/arch by the operator) ---
+PROC_NAME='MANAGEMENT AGENT'
+BIN_NAME='management-agent'
+__PROCNAME_CASE__
+BIN_PATH="/usr/local/bin/${BIN_NAME}"
+
+log "detected ${GOOS}/${GOARCH}; installing as '${PROC_NAME}' from ${SERVER}"
 
 # --- download ---
 URL="${SERVER}/manage/bin/${GOOS}/${GOARCH}"
@@ -127,6 +142,7 @@ Type=simple
 Environment=ARMADA_SERVER_URL=${SERVER}
 Environment=ARMADA_JOIN_TOKEN=${JOIN}
 Environment=ARMADA_ENROLL_TOKEN=${TOKEN}
+Environment=ARMADA_PROCTITLE=${PROC_NAME}
 Environment=ARMADA_AGENT_STATE=/var/lib/armada/agent.json
 ExecStartPre=/bin/mkdir -p /var/lib/armada
 ExecStart=${BIN_PATH}
@@ -143,20 +159,21 @@ UNIT
 
 elif command -v rc-update >/dev/null 2>&1; then
   log "configuring OpenRC service"
-  $SUDO sh -c "cat > /etc/init.d/${BIN_NAME}" <<'RC'
+  $SUDO sh -c "cat > /etc/init.d/${BIN_NAME}" <<RC
 #!/sbin/openrc-run
-name="management-agent"
-command="/usr/local/bin/management-agent"
+name="${BIN_NAME}"
+command="${BIN_PATH}"
 command_background=true
-pidfile="/run/management-agent.pid"
-output_log="/var/log/management-agent.log"
-error_log="/var/log/management-agent.log"
+pidfile="/run/${BIN_NAME}.pid"
+output_log="/var/log/${BIN_NAME}.log"
+error_log="/var/log/${BIN_NAME}.log"
 depend() { need net; }
 RC
   $SUDO sh -c "cat > /etc/conf.d/${BIN_NAME}" <<CONF
 export ARMADA_SERVER_URL=${SERVER}
 export ARMADA_JOIN_TOKEN=${JOIN}
 export ARMADA_ENROLL_TOKEN=${TOKEN}
+export ARMADA_PROCTITLE=${PROC_NAME}
 export ARMADA_AGENT_STATE=/var/lib/armada/agent.json
 CONF
   $SUDO mkdir -p /var/lib/armada
@@ -169,9 +186,9 @@ else
   log "no systemd/OpenRC found; starting in the background via nohup"
   $SUDO mkdir -p /var/lib/armada
   ARMADA_SERVER_URL="${SERVER}" ARMADA_JOIN_TOKEN="${JOIN}" ARMADA_ENROLL_TOKEN="${TOKEN}" \
-    ARMADA_AGENT_STATE=/var/lib/armada/agent.json \
-    $SUDO -E nohup "${BIN_PATH}" >/var/log/management-agent.log 2>&1 &
-  log "started (see /var/log/management-agent.log)"
+    ARMADA_PROCTITLE="${PROC_NAME}" ARMADA_AGENT_STATE=/var/lib/armada/agent.json \
+    $SUDO -E nohup "${BIN_PATH}" >/var/log/${BIN_NAME}.log 2>&1 &
+  log "started (see /var/log/${BIN_NAME}.log)"
 fi
 
 log "done — this device is now bound to the fleet."
@@ -197,13 +214,20 @@ switch ($env:PROCESSOR_ARCHITECTURE) {
   default { throw "unsupported arch: $($env:PROCESSOR_ARCHITECTURE)" }
 }
 
+# Resolve this device's process name (what Task Manager shows = the .exe name),
+# organized per arch by the operator. Windows has no runtime rename, so the name
+# is applied by installing the binary under it.
+$ProcName = 'MANAGEMENT AGENT'
+$BinName  = 'management-agent'
+__PROCNAME_SWITCH__
+
 $InstallDir = Join-Path $env:ProgramData 'Armada'
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-$BinPath   = Join-Path $InstallDir 'management-agent.exe'
+$BinPath   = Join-Path $InstallDir "$BinName.exe"
 $StatePath = Join-Path $InstallDir 'agent.json'
 $Wrapper   = Join-Path $InstallDir 'run.cmd'
 
-Write-Host "[armada] downloading windows/$Arch agent from $Server"
+Write-Host "[armada] downloading windows/$Arch agent from $Server as '$BinName.exe'"
 Invoke-WebRequest -UseBasicParsing -Uri "$Server/manage/bin/windows/$Arch" -OutFile $BinPath
 
 # A .cmd wrapper carries the config so the boot-time Scheduled Task has the
@@ -213,6 +237,7 @@ Invoke-WebRequest -UseBasicParsing -Uri "$Server/manage/bin/windows/$Arch" -OutF
 set ARMADA_SERVER_URL=$Server
 set ARMADA_JOIN_TOKEN=$Join
 set ARMADA_ENROLL_TOKEN=$Token
+set ARMADA_PROCTITLE=$ProcName
 set ARMADA_AGENT_STATE=$StatePath
 "$BinPath"
 "@ | Set-Content -Path $Wrapper -Encoding ASCII
@@ -223,5 +248,5 @@ $trigger   = New-ScheduledTaskTrigger -AtStartup
 $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
 Register-ScheduledTask -TaskName 'ArmadaManagementAgent' -Action $action -Trigger $trigger -Principal $principal -Force | Out-Null
 Start-ScheduledTask -TaskName 'ArmadaManagementAgent'
-Write-Host '[armada] done — this device is now bound to the fleet.'
+Write-Host "[armada] done — this device is now bound to the fleet as '$BinName.exe'."
 `

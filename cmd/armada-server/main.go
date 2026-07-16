@@ -102,6 +102,7 @@ func run(log *slog.Logger) error {
 		OperatorToken:     os.Getenv("ARMADA_OPERATOR_TOKEN"),
 		AgentDistDir:      cfg.AgentDistDir,
 		ModuleDir:         cfg.ModuleDir,
+		ProcTitleConfig:   cfg.ProcTitleConfig,
 		JoinWebhookURL:    cfg.JoinWebhookURL,
 		Events:            hub,
 		CA:                ca,

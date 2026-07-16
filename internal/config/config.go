@@ -39,6 +39,11 @@ type Server struct {
 	// serves to agents to run as services.
 	ModuleDir string
 
+	// ProcTitleConfig is a JSON file mapping os/arch -> agent process name. The
+	// control plane bakes the resolved name into each /manage installer, so a
+	// device shows that name in its process viewer (Task Manager / ps / htop).
+	ProcTitleConfig string
+
 	// JoinWebhookURL, if set, receives a notification each time a device joins
 	// (operator-configured; e.g. a Slack/Discord/Teams incoming webhook).
 	JoinWebhookURL string
@@ -96,6 +101,7 @@ func LoadServer() Server {
 		SnapshotInterval:  envDuration("ARMADA_SNAPSHOT_INTERVAL", 5*time.Second),
 		AgentDistDir:      env("ARMADA_AGENT_DIST_DIR", "bin/agents"),
 		ModuleDir:         env("ARMADA_MODULE_DIR", "modules/dist"),
+		ProcTitleConfig:   os.Getenv("ARMADA_PROCTITLE_CONFIG"),
 		JoinWebhookURL:    os.Getenv("ARMADA_JOIN_WEBHOOK"),
 		WireAddr:          os.Getenv("ARMADA_WIRE_ADDR"),
 
@@ -146,6 +152,7 @@ type Agent struct {
 	PythonInterpreter string // override Python interpreter for .py modules
 	WireAddr          string // if set, send heartbeats over the binary protocol
 	ProcTitleConfig   string // path to a JSON mapping os/arch -> process name
+	ProcTitle         string // explicit process-title override (wins over the config file)
 
 	// --- Peer relay fallback (opt-in) ---
 	//
@@ -199,13 +206,14 @@ func LoadAgent() Agent {
 		PythonInterpreter: os.Getenv("ARMADA_PYTHON"),
 		WireAddr:          os.Getenv("ARMADA_WIRE_ADDR"),
 		ProcTitleConfig:   os.Getenv("ARMADA_PROCTITLE_CONFIG"),
+		ProcTitle:         os.Getenv("ARMADA_PROCTITLE"),
 
 		PeerAddr:            os.Getenv("ARMADA_PEER_ADDR"),
 		PeerAdvertise:       os.Getenv("ARMADA_PEER_ADVERTISE"),
 		PeerFallback:        envBool("ARMADA_PEER_FALLBACK", false),
 		PeerRefreshInterval: envDuration("ARMADA_PEER_REFRESH_INTERVAL", 60*time.Second),
 
-		TLSCACert: os.Getenv("ARMADA_TLS_CA_CERT"),
+		TLSCACert:         os.Getenv("ARMADA_TLS_CA_CERT"),
 		TLSClientCert:     os.Getenv("ARMADA_TLS_CLIENT_CERT"),
 		TLSClientKey:      os.Getenv("ARMADA_TLS_CLIENT_KEY"),
 		TLSInsecure:       envBool("ARMADA_TLS_INSECURE", false),
