@@ -102,6 +102,21 @@ message. For universal reach on minimal devices, prefer a native module.
    the exit code + captured output.
 4. `armada jobs get <id>` shows per-device results.
 
-> Modules run with the agent's privileges and are not sandboxed — signing,
+## Signing modules (optional)
+
+Modules run with the agent's privileges and aren't sandboxed, so you can require
+them to be **Ed25519-signed** before an agent will run them:
+
+```bash
+armada keygen                                   # generate a keypair (once)
+armada module sign dist/ftp --key <private-key> # writes dist/ftp/<file>.sig next to each artifact
+ARMADA_MODULE_PUBKEYS=<public-key> armada-agent # agents enforce signing when a key is set
+```
+
+The server serves each `<artifact>.sig` automatically (as an `X-Armada-Signature`
+header); an agent with a trusted public key refuses anything unsigned or
+tampered. With no key configured, agents run modules unsigned as before.
+
+> Modules still run with the agent's privileges and are not sandboxed —
 > allowlisting, approval gates, and sandboxing are deferred to production
 > hardening.

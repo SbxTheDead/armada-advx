@@ -201,9 +201,38 @@ device; each agent polls, downloads the module (native fetches its own
 captured stdout/stderr. See [`modules/README.md`](modules/README.md) for both
 build/publish flows.
 
-> Modules run with the agent's privileges and are not sandboxed — signing,
+### Signing modules (optional, recommended)
+
+Modules run with the agent's privileges and are not sandboxed, so a compromised
+control plane or a tampered module in transit could otherwise push arbitrary
+code to the fleet. Armada closes that with **detached Ed25519 signatures**: the
+operator signs each artifact with a private key, and agents that are configured
+with the matching public key **refuse to run anything unsigned or invalid**.
+
+```bash
+# 1. Generate a keypair (once). Keep the private key secret.
+armada keygen
+
+# 2. Sign a module artifact (or a whole directory tree). Writes <file>.sig
+#    next to each artifact; the server serves it automatically.
+armada module sign modules/dist/ftp --key <private-key>
+#    (or export ARMADA_SIGNING_KEY=<private-key> and omit --key)
+
+# 3. Trust the public key on each agent. When set, signing is enforced:
+#    an unsigned or invalid module is refused and the task fails closed.
+ARMADA_MODULE_PUBKEYS=<public-key> armada-agent      # comma-separate to rotate
+```
+
+When `ARMADA_MODULE_PUBKEYS` is unset the agent runs modules as before (no
+enforcement), so signing is opt-in per fleet. The server attaches the detached
+signature as an `X-Armada-Signature` response header when a `<artifact>.sig`
+file exists alongside the artifact; the agent verifies it against its trusted
+keys before executing. Keys and signatures are standard base64 for easy
+transport in env vars and config.
+
+> Modules still run with the agent's privileges and are not sandboxed —
 > allowlisting, approval gates, and sandboxing are deferred to production
-> hardening.
+> hardening. Signing closes the code-authenticity gap.
 
 ---
 
@@ -221,6 +250,8 @@ armada run <module>      [--all | --region --tag --project ...] [--arg k=v ...] 
 armada jobs list
 armada jobs get|watch    <id>
 armada modules
+armada keygen                                         # generate an Ed25519 module-signing keypair
+armada module sign       <file|dir> [--key <private-key>]   # sign artifacts (or ARMADA_SIGNING_KEY)
 armada monitor           [--interval 5s] [--once] [--region --health ...]
 armada version
 ```
@@ -287,6 +318,9 @@ Unauthenticated: `GET /healthz`, `GET /readyz`, `GET /manage...` (install).
 - Agents can only report for the system their key is bound to; a client-supplied
   `system_id` on heartbeat/inventory is ignored in favour of the authenticated
   identity.
+- Modules can be **Ed25519-signed**; agents configured with the trusted public
+  key (`ARMADA_MODULE_PUBKEYS`) refuse to run anything unsigned or tampered, so
+  a compromised control plane or relay cannot push arbitrary code to the fleet.
 - The scaffold's operator auth (static token + `X-Tenant-ID`) is the seam where
   full OAuth2/OIDC + RBAC plugs in without touching the service layer.
 
@@ -370,9 +404,10 @@ detection, systemd/OpenRC/Scheduled-Task), `MANAGEMENT AGENT` process name,
 **module execution** (task channel: `armada run <module>` fans out to devices;
 modules are native C binaries or Python scripts, run per-device with results
 returned), **durable snapshot persistence** (RAM-speed store that survives
-restarts/reboots via `ARMADA_STATE_FILE`), Docker packaging, cross-compilation
-across the architecture matrix. Zero external dependencies (standard library
-only).
+restarts/reboots via `ARMADA_STATE_FILE`), **Ed25519 module signing** (agents
+refuse unsigned/tampered modules when a trusted key is configured), Docker
+packaging, cross-compilation across the architecture matrix. Zero external
+dependencies (standard library only).
 
 Designed-for and next up (adapter-layer work, no core changes):
 

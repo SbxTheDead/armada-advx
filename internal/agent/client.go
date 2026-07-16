@@ -104,34 +104,45 @@ func (c *Client) OpenEventStream(ctx context.Context) (*http.Response, error) {
 	return stream.Do(req)
 }
 
-// FetchModule downloads a Python module's bytes by name.
-func (c *Client) FetchModule(ctx context.Context, name string) ([]byte, error) {
+// Module is a fetched module: its bytes and an optional detached signature
+// (base64 Ed25519) the agent verifies before executing.
+type Module struct {
+	Bytes     []byte
+	Signature string
+}
+
+// FetchModule downloads a Python module by name.
+func (c *Client) FetchModule(ctx context.Context, name string) (Module, error) {
 	return c.fetchModule(ctx, "/agent/v1/modules/"+name)
 }
 
 // FetchNativeBinary downloads the native module build matching the given
 // OS/arch (the caller passes its own runtime.GOOS/GOARCH).
-func (c *Client) FetchNativeBinary(ctx context.Context, name, goos, goarch string) ([]byte, error) {
+func (c *Client) FetchNativeBinary(ctx context.Context, name, goos, goarch string) (Module, error) {
 	q := url.Values{"os": {goos}, "arch": {goarch}}
 	return c.fetchModule(ctx, "/agent/v1/modules/"+name+"?"+q.Encode())
 }
 
-func (c *Client) fetchModule(ctx context.Context, path string) ([]byte, error) {
+func (c *Client) fetchModule(ctx context.Context, path string) (Module, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
 	if err != nil {
-		return nil, fmt.Errorf("build request: %w", err)
+		return Module{}, fmt.Errorf("build request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+c.apiKey)
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("fetch module: %w", err)
+		return Module{}, fmt.Errorf("fetch module: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("fetch module: server returned %d: %s", resp.StatusCode, bytes.TrimSpace(msg))
+		return Module{}, fmt.Errorf("fetch module: server returned %d: %s", resp.StatusCode, bytes.TrimSpace(msg))
 	}
-	return io.ReadAll(resp.Body)
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return Module{}, err
+	}
+	return Module{Bytes: body, Signature: resp.Header.Get("X-Armada-Signature")}, nil
 }
 
 // do performs a JSON request, optionally authenticated, and decodes a JSON

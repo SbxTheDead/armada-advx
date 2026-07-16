@@ -278,6 +278,11 @@ func (s *Server) handleDownloadModule(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("X-Armada-Runtime", string(runtime))
+	// Attach a detached signature if one was published next to the artifact
+	// (<artifact>.sig, base64 Ed25519). Agents verify it before executing.
+	if sig, err := os.ReadFile(filepath.Join(s.moduleDir, relPath) + ".sig"); err == nil {
+		w.Header().Set("X-Armada-Signature", strings.TrimSpace(string(sig)))
+	}
 	http.ServeContent(w, r, filepath.Base(relPath), info.ModTime(), f)
 }
 

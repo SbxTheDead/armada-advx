@@ -50,6 +50,10 @@ func main() {
 		err = runJobs(ctx, os.Args[2:])
 	case "modules":
 		err = runModules(ctx, os.Args[2:])
+	case "module":
+		err = runModule(ctx, os.Args[2:])
+	case "keygen":
+		err = runKeygen(ctx, os.Args[2:])
 	case "monitor":
 		err = runMonitor(ctx, os.Args[2:])
 	case "version", "--version", "-v":
@@ -82,6 +86,8 @@ Commands:
   run                Run a module on matching devices (e.g. armada run ftp --all --retries 3)
   jobs list|get|watch|cancel  Inspect or cancel module-run jobs
   modules            List modules the control plane can dispatch
+  keygen             Generate a module-signing keypair (Ed25519)
+  module sign        Sign a module file/dir with the private key
   monitor            Live health + metrics view of the fleet
   version            Print the CLI version
 

@@ -9,13 +9,17 @@ import (
 	"github.com/SbxTheDead/armada/internal/agent/nativerun"
 	"github.com/SbxTheDead/armada/internal/agent/pyrun"
 	"github.com/SbxTheDead/armada/internal/domain"
+	"github.com/SbxTheDead/armada/internal/signing"
 )
 
-// runners bundles the per-runtime executors so the task loop can dispatch by
-// the module's declared runtime.
+// runners bundles the per-runtime executors plus the module-verification policy
+// so the task loop can dispatch by runtime and enforce signing.
 type runners struct {
 	py     *pyrun.Runner
 	native *nativerun.Runner
+	// signKeys are the trusted module-signing public keys. When non-empty, a
+	// module must carry a valid signature from one of them or it is refused.
+	signKeys []string
 }
 
 // pollAndRunTasks claims any pending tasks for this device and executes each
@@ -36,13 +40,13 @@ func runOneTask(ctx context.Context, client *Client, rs runners, log *slog.Logge
 
 	// Fetch the module — native fetches the build for this device's OS/arch.
 	var (
-		body []byte
-		err  error
+		m   Module
+		err error
 	)
 	if task.Runtime == domain.RuntimeNative {
-		body, err = client.FetchNativeBinary(ctx, task.Module, runtime.GOOS, runtime.GOARCH)
+		m, err = client.FetchNativeBinary(ctx, task.Module, runtime.GOOS, runtime.GOARCH)
 	} else {
-		body, err = client.FetchModule(ctx, task.Module)
+		m, err = client.FetchModule(ctx, task.Module)
 	}
 	if err != nil {
 		// Agent-side failure (module missing/unreachable): report as an error,
@@ -51,6 +55,15 @@ func runOneTask(ctx context.Context, client *Client, rs runners, log *slog.Logge
 		return
 	}
 
+	// Signature enforcement: if trusted keys are configured, the module must
+	// carry a valid signature from one of them, or we refuse to run it.
+	if len(rs.signKeys) > 0 && !signing.VerifyAny(rs.signKeys, m.Bytes, m.Signature) {
+		log.Warn("refusing unsigned/invalid module", "module", task.Module)
+		report(ctx, client, log, task.ID, 0, "", "module signature verification failed (refused)")
+		return
+	}
+
+	body := m.Bytes
 	var (
 		exit   int
 		output string
