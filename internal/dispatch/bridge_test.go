@@ -10,8 +10,8 @@ import (
 // fakeLocal records wakes delivered to the in-process hub.
 type fakeLocal struct{ got []wake }
 
-func (f *fakeLocal) NotifyTask(tenantID, systemID string) {
-	f.got = append(f.got, wake{TenantID: tenantID, SystemID: systemID})
+func (f *fakeLocal) NotifyServices(systemID string) {
+	f.got = append(f.got, wake{SystemID: systemID})
 }
 
 // fakeBroker captures published wakes and can be made to fail.
@@ -21,11 +21,11 @@ type fakeBroker struct {
 	closed    bool
 }
 
-func (b *fakeBroker) Publish(tenantID, systemID string) error {
+func (b *fakeBroker) Publish(systemID string) error {
 	if b.err != nil {
 		return b.err
 	}
-	b.published = append(b.published, wake{TenantID: tenantID, SystemID: systemID})
+	b.published = append(b.published, wake{SystemID: systemID})
 	return nil
 }
 
@@ -41,17 +41,17 @@ func quietLogger() *slog.Logger {
 // On the happy path the wake goes to the broker only: this node's own
 // subscription is what delivers it locally, so publishing *and* calling the hub
 // directly would double-deliver.
-func TestNotifyTaskPublishesToBroker(t *testing.T) {
+func TestNotifyServicesPublishesToBroker(t *testing.T) {
 	local, broker := &fakeLocal{}, &fakeBroker{}
 	b := &Bridge{local: local, broker: broker, log: quietLogger()}
 
-	b.NotifyTask("acme", "sys-1")
+	b.NotifyServices("sys-1")
 
 	if len(broker.published) != 1 {
 		t.Fatalf("published %d wakes, want 1", len(broker.published))
 	}
-	if got := broker.published[0]; got.TenantID != "acme" || got.SystemID != "sys-1" {
-		t.Errorf("published %+v, want {acme sys-1}", got)
+	if got := broker.published[0]; got.SystemID != "sys-1" {
+		t.Errorf("published %+v, want {sys-1}", got)
 	}
 	if len(local.got) != 0 {
 		t.Errorf("delivered locally as well as publishing (%+v); that double-delivers", local.got)
@@ -59,18 +59,18 @@ func TestNotifyTaskPublishesToBroker(t *testing.T) {
 }
 
 // A broker outage must not strand an agent connected to this node.
-func TestNotifyTaskFallsBackToLocalOnPublishError(t *testing.T) {
+func TestNotifyServicesFallsBackToLocalOnPublishError(t *testing.T) {
 	local := &fakeLocal{}
 	broker := &fakeBroker{err: errors.New("broker down")}
 	b := &Bridge{local: local, broker: broker, log: quietLogger()}
 
-	b.NotifyTask("acme", "sys-2")
+	b.NotifyServices("sys-2")
 
 	if len(local.got) != 1 {
 		t.Fatalf("local deliveries = %d, want 1 (fallback did not fire)", len(local.got))
 	}
-	if got := local.got[0]; got.TenantID != "acme" || got.SystemID != "sys-2" {
-		t.Errorf("local got %+v, want {acme sys-2}", got)
+	if got := local.got[0]; got.SystemID != "sys-2" {
+		t.Errorf("local got %+v, want {sys-2}", got)
 	}
 }
 

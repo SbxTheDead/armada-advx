@@ -31,8 +31,6 @@ type Server struct {
 	// caller must present a CA-issued certificate whose CN matches the system
 	// its bearer key resolves to.
 	requireClientCert bool
-	// defaultTenant is the tenant a keyless (open-enrollment) device lands in.
-	defaultTenant string
 }
 
 // Config configures the HTTP server.
@@ -50,9 +48,6 @@ type Config struct {
 	// RequireClientCert enforces mTLS on agent routes. Requires CA to be set and
 	// the listener to be TLS with a client CA pool.
 	RequireClientCert bool
-	// DefaultTenant is the tenant a keyless (open-enrollment) device lands in.
-	// Defaults to "default" when empty.
-	DefaultTenant string
 }
 
 // New builds a Server.
@@ -69,10 +64,6 @@ func New(cfg Config) *Server {
 	if moduleDir == "" {
 		moduleDir = "modules/dist"
 	}
-	defaultTenant := cfg.DefaultTenant
-	if defaultTenant == "" {
-		defaultTenant = "default"
-	}
 	return &Server{
 		fleet:             cfg.Fleet,
 		log:               log,
@@ -83,7 +74,6 @@ func New(cfg Config) *Server {
 		events:            cfg.Events,
 		ca:                cfg.CA,
 		requireClientCert: cfg.RequireClientCert,
-		defaultTenant:     defaultTenant,
 	}
 }
 
@@ -91,7 +81,7 @@ func New(cfg Config) *Server {
 //
 // Route groups:
 //   - /healthz, /readyz            unauthenticated liveness/readiness
-//   - /api/v1/...                  operator API (X-Tenant-ID + operator token)
+//   - /api/v1/...                  operator API (operator token)
 //   - /agent/v1/join               unauthenticated (join key in body) onboarding
 //   - /agent/v1/...                agent API (bearer API key)
 func (s *Server) Handler() http.Handler {
@@ -101,7 +91,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.HandleFunc("GET /readyz", s.handleHealthz)
 
-	// Operator API — requires operator auth + tenant.
+	// Operator API — requires operator auth.
 	op := s.requireOperator
 	mux.Handle("GET /api/v1/systems", op(http.HandlerFunc(s.handleListSystems)))
 	mux.Handle("GET /api/v1/systems/{id}", op(http.HandlerFunc(s.handleGetSystem)))
@@ -114,12 +104,13 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/join-tokens", op(http.HandlerFunc(s.handleListJoinTokens)))
 	mux.Handle("DELETE /api/v1/join-tokens/{id}", op(http.HandlerFunc(s.handleRevokeJoinToken)))
 
-	// Operator: module execution (jobs) + module catalog.
+	// Operator: continuous deployments + module catalog. A deployment is
+	// standing desired state, so it is removed rather than canceled.
 	mux.Handle("GET /api/v1/modules", op(http.HandlerFunc(s.handleListModules)))
-	mux.Handle("POST /api/v1/jobs", op(http.HandlerFunc(s.handleCreateJob)))
-	mux.Handle("GET /api/v1/jobs", op(http.HandlerFunc(s.handleListJobs)))
-	mux.Handle("GET /api/v1/jobs/{id}", op(http.HandlerFunc(s.handleGetJob)))
-	mux.Handle("POST /api/v1/jobs/{id}/cancel", op(http.HandlerFunc(s.handleCancelJob)))
+	mux.Handle("POST /api/v1/deployments", op(http.HandlerFunc(s.handleCreateDeployment)))
+	mux.Handle("GET /api/v1/deployments", op(http.HandlerFunc(s.handleListDeployments)))
+	mux.Handle("GET /api/v1/deployments/{id}", op(http.HandlerFunc(s.handleGetDeployment)))
+	mux.Handle("DELETE /api/v1/deployments/{id}", op(http.HandlerFunc(s.handleRemoveDeployment)))
 
 	// Self-hosting agent distribution: /manage installer + binary downloads.
 	s.registerManageRoutes(mux)
@@ -131,8 +122,8 @@ func (s *Server) Handler() http.Handler {
 	ag := s.requireAgent
 	mux.Handle("POST /agent/v1/heartbeat", ag(http.HandlerFunc(s.handleHeartbeat)))
 	mux.Handle("POST /agent/v1/inventory", ag(http.HandlerFunc(s.handleInventory)))
-	mux.Handle("GET /agent/v1/tasks", ag(http.HandlerFunc(s.handleClaimTasks)))
-	mux.Handle("POST /agent/v1/tasks/{id}/result", ag(http.HandlerFunc(s.handleTaskResult)))
+	mux.Handle("GET /agent/v1/services", ag(http.HandlerFunc(s.handleListServices)))
+	mux.Handle("POST /agent/v1/services/{id}/status", ag(http.HandlerFunc(s.handleServiceStatus)))
 	mux.Handle("GET /agent/v1/modules/{name}", ag(http.HandlerFunc(s.handleDownloadModule)))
 	mux.Handle("GET /agent/v1/events", ag(http.HandlerFunc(s.handleEvents))) // SSE push
 

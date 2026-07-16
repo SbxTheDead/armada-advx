@@ -16,10 +16,10 @@ func openFleet(t *testing.T) *service.Fleet {
 	return f
 }
 
-// A device with no join key enrolls and lands active in the default tenant.
+// A device with no join key enrolls and lands active.
 func TestJoinOpen_EnrollsWithoutKey(t *testing.T) {
 	f := openFleet(t)
-	res, err := f.JoinOpen(context.Background(), "default", domain.DeviceFacts{
+	res, err := f.JoinOpen(context.Background(), domain.DeviceFacts{
 		MachineID: "m-1", Hostname: "iot-1", OS: "linux", Arch: "arm64",
 	})
 	if err != nil {
@@ -27,9 +27,6 @@ func TestJoinOpen_EnrollsWithoutKey(t *testing.T) {
 	}
 	if res.APIKey == "" {
 		t.Error("no API key issued to the open-enrolled device")
-	}
-	if res.System.TenantID != "default" {
-		t.Errorf("tenant = %q, want default", res.System.TenantID)
 	}
 	if res.System.Lifecycle != domain.LifecycleEnrolled {
 		t.Errorf("lifecycle = %q, want enrolled (auto-approval)", res.System.Lifecycle)
@@ -48,22 +45,15 @@ func TestJoinOpen_EnrollsWithoutKey(t *testing.T) {
 func TestJoinOpen_DedupesByMachineID(t *testing.T) {
 	f := openFleet(t)
 	facts := domain.DeviceFacts{MachineID: "m-dup", Hostname: "iot", OS: "linux", Arch: "amd64"}
-	first, err := f.JoinOpen(context.Background(), "default", facts)
+	first, err := f.JoinOpen(context.Background(), facts)
 	if err != nil {
 		t.Fatalf("first JoinOpen: %v", err)
 	}
-	second, err := f.JoinOpen(context.Background(), "default", facts)
+	second, err := f.JoinOpen(context.Background(), facts)
 	if err != nil {
 		t.Fatalf("second JoinOpen: %v", err)
 	}
 	if first.System.ID != second.System.ID {
 		t.Errorf("same machine produced two systems (%s, %s)", first.System.ID, second.System.ID)
-	}
-}
-
-func TestJoinOpen_RequiresTenant(t *testing.T) {
-	f := openFleet(t)
-	if _, err := f.JoinOpen(context.Background(), "", domain.DeviceFacts{MachineID: "m"}); err == nil {
-		t.Fatal("JoinOpen accepted an empty tenant")
 	}
 }

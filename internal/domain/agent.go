@@ -3,13 +3,12 @@ package domain
 import "time"
 
 // AgentIdentity is the credential material an enrolled agent uses to
-// authenticate subsequent requests (heartbeat, inventory, job results). The
+// authenticate subsequent requests (heartbeat, inventory, service status). The
 // APIKeyHash is a hash of a bearer secret returned to the agent once at
 // enrollment. In production this is superseded by mutual TLS client certs; the
 // bearer key is the bootstrap path.
 type AgentIdentity struct {
 	SystemID   string    `json:"system_id"`
-	TenantID   string    `json:"tenant_id"`
 	APIKeyHash string    `json:"-"`
 	CreatedAt  time.Time `json:"created_at"`
 }

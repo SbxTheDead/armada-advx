@@ -9,13 +9,13 @@ import (
 // EventSource lets an agent subscribe to "wake" signals for its system. It is
 // satisfied by internal/eventbus.Hub (default) or a broker adapter.
 type EventSource interface {
-	Subscribe(tenantID, systemID string) (<-chan struct{}, func())
+	Subscribe(systemID string) (<-chan struct{}, func())
 }
 
 // handleEvents streams Server-Sent Events to a subscribed agent. Each "wake"
-// event tells the agent to claim its tasks immediately (push), turning the poll
-// loop into a fallback. The agent still fetches tasks over the authenticated API,
-// so a spurious wake is harmless.
+// event tells the agent to reconcile its desired services immediately (push),
+// turning the poll loop into a fallback. The agent still fetches its service set
+// over the authenticated API, so a spurious wake is harmless.
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if s.events == nil {
 		writeError(w, http.StatusNotImplemented, "push is not enabled on this server")
@@ -32,7 +32,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	_ = rc.SetWriteDeadline(time.Time{})
 
 	id := agentFrom(r.Context())
-	ch, unsub := s.events.Subscribe(id.TenantID, id.SystemID)
+	ch, unsub := s.events.Subscribe(id.SystemID)
 	defer unsub()
 
 	w.Header().Set("Content-Type", "text/event-stream")

@@ -1,17 +1,19 @@
-// Package dispatch routes task-wake notifications between control-plane nodes.
+// Package dispatch routes service-wake notifications between control-plane
+// nodes.
 //
-// A "wake" carries no payload beyond the addressed system: it means "you have
-// work, claim it now". The task itself is still fetched over the authenticated
-// task API, so a duplicated or spurious wake is harmless — the agent simply
-// finds nothing to claim. That idempotence is what lets this layer stay simple.
+// A "wake" carries no payload beyond the addressed system: it means "your
+// desired services changed, reconcile now". The service set itself is still
+// fetched over the authenticated API, so a duplicated or spurious wake is
+// harmless — the agent re-reads the same desired state. That idempotence is what
+// lets this layer stay simple.
 //
 // Single node: internal/eventbus delivers wakes in-process and this package is
 // not needed. Multiple nodes: an agent holds its push connection to exactly one
-// node, but the job that targets it may be created on any node. A broker
+// node, but the deployment that targets it may be created on any node. A broker
 // (NATS) fans each wake to every node, and whichever one holds that agent's
 // connection delivers it locally.
 //
-//	operator -> node A  (creates job, publishes wake)
+//	operator -> node A  (creates deployment, publishes wake)
 //	                |
 //	              NATS
 //	           /        \
@@ -30,28 +32,26 @@ import (
 // Local is the in-process hub that actually wakes connected agents; it is
 // satisfied by *eventbus.Hub.
 type Local interface {
-	NotifyTask(tenantID, systemID string)
+	NotifyServices(systemID string)
 }
 
 // Broker is a cross-node wake transport.
 type Broker interface {
 	// Publish fans a wake out to every control-plane node, including this one.
-	Publish(tenantID, systemID string) error
+	Publish(systemID string) error
 	// Close releases the broker connection.
 	Close() error
 }
 
-// wake is the published message. The tenant and system travel in the payload
-// rather than in the subject: tenant IDs are operator-supplied strings and may
-// contain dots, which are token separators in NATS subjects.
+// wake is the published message. The system travels in the payload rather than
+// in the subject, keeping the subject a fixed, known-safe token.
 type wake struct {
-	TenantID string `json:"tenant_id"`
 	SystemID string `json:"system_id"`
 }
 
 // newBroker is installed by the broker build (-tags nats). It stays nil in the
 // default build, which is how Connect reports that support is absent.
-var newBroker func(url, prefix string, deliver func(tenantID, systemID string), log *slog.Logger) (Broker, error)
+var newBroker func(url, prefix string, deliver func(systemID string), log *slog.Logger) (Broker, error)
 
 // ErrBrokerUnavailable is returned when a broker is configured but this binary
 // was built without broker support.
@@ -81,7 +81,7 @@ func Connect(url, prefix string, local Local, log *slog.Logger) (*Bridge, error)
 		prefix = "armada"
 	}
 	b := &Bridge{local: local, log: log}
-	broker, err := newBroker(url, prefix, local.NotifyTask, log)
+	broker, err := newBroker(url, prefix, local.NotifyServices, log)
 	if err != nil {
 		return nil, err
 	}
@@ -89,17 +89,17 @@ func Connect(url, prefix string, local Local, log *slog.Logger) (*Bridge, error)
 	return b, nil
 }
 
-// NotifyTask publishes the wake to every node. This node's own subscription
+// NotifyServices publishes the wake to every node. This node's own subscription
 // delivers it locally, so there is no separate local call on the happy path.
 //
 // If publishing fails the wake is delivered locally anyway: a broker outage
-// must not stop an agent connected to *this* node from getting its work. The
-// agent's poll ticker remains the backstop for every other node.
-func (b *Bridge) NotifyTask(tenantID, systemID string) {
-	if err := b.broker.Publish(tenantID, systemID); err != nil {
+// must not stop an agent connected to *this* node from reconciling. The agent's
+// poll ticker remains the backstop for every other node.
+func (b *Bridge) NotifyServices(systemID string) {
+	if err := b.broker.Publish(systemID); err != nil {
 		b.log.Warn("broker publish failed; delivering wake locally only",
 			"system_id", systemID, "err", err)
-		b.local.NotifyTask(tenantID, systemID)
+		b.local.NotifyServices(systemID)
 	}
 }
 

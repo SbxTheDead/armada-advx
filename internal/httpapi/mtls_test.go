@@ -64,7 +64,7 @@ func newMTLSServer(t *testing.T) *mtlsFixture {
 	}
 
 	db := memory.New()
-	fleet := service.NewFleet(db.Systems, db.JoinTokens, db.Identities, db.Telemetry, db.Work, service.Options{
+	fleet := service.NewFleet(db.Systems, db.JoinTokens, db.Identities, db.Telemetry, db.Deploys, service.Options{
 		HeartbeatInterval: time.Minute,
 	})
 	srv := httpapi.New(httpapi.Config{Fleet: fleet, CA: ca, RequireClientCert: true})
@@ -108,7 +108,6 @@ func (f *mtlsFixture) enroll(t *testing.T, machineID string) (systemID, apiKey s
 	body, _ := json.Marshal(map[string]any{"name": "fleet"})
 	req, _ := http.NewRequest(http.MethodPost, f.ts.URL+"/api/v1/join-tokens", bytesReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Tenant-ID", "acme")
 	resp, err := op.Do(req)
 	if err != nil {
 		t.Fatalf("create join token: %v", err)
@@ -125,8 +124,8 @@ func (f *mtlsFixture) enroll(t *testing.T, machineID string) (systemID, apiKey s
 	if err != nil {
 		t.Fatalf("NewCSR: %v", err)
 	}
-	// Hostname/FQDN are derived into the system name, which is unique per
-	// tenant — keep them distinct per device.
+	// Hostname/FQDN are derived into the system name, which is unique across
+	// the fleet — keep them distinct per device.
 	body, _ = json.Marshal(map[string]any{
 		"join_token": jt.Token,
 		"csr":        string(csrPEM),
@@ -279,7 +278,6 @@ func TestMTLS_JoinWithoutCSRIsRejected(t *testing.T) {
 	body, _ := json.Marshal(map[string]any{"name": "fleet"})
 	req, _ := http.NewRequest(http.MethodPost, f.ts.URL+"/api/v1/join-tokens", bytesReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Tenant-ID", "acme")
 	resp, err := c.Do(req)
 	if err != nil {
 		t.Fatalf("create join token: %v", err)
@@ -313,7 +311,6 @@ func TestMTLS_JoinWithGarbageCSRIsRejected(t *testing.T) {
 	body, _ := json.Marshal(map[string]any{"name": "fleet"})
 	req, _ := http.NewRequest(http.MethodPost, f.ts.URL+"/api/v1/join-tokens", bytesReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Tenant-ID", "acme")
 	resp, err := c.Do(req)
 	if err != nil {
 		t.Fatalf("create join token: %v", err)

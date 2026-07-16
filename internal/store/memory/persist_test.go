@@ -21,7 +21,7 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 
 	if err := src.Systems.Create(ctx, &domain.System{
-		ID: "sys-1", TenantID: "acme", Name: "edge-cam-01", FQDN: "cam01.acme",
+		ID: "sys-1", Name: "edge-cam-01", FQDN: "cam01.acme",
 		MachineID: "m-abc", Region: "eu-west", Tags: []string{"iot", "camera"},
 		Lifecycle: domain.LifecycleEnrolled, Health: domain.HealthHealthy,
 		CreatedAt: now, UpdatedAt: now,
@@ -29,13 +29,13 @@ func TestSnapshotRoundTrip(t *testing.T) {
 		t.Fatalf("create system: %v", err)
 	}
 	if err := src.JoinTokens.Create(ctx, &domain.JoinToken{
-		ID: "jt-1", TenantID: "acme", Name: "fleet", Hash: "join-hash-xyz",
+		ID: "jt-1", Name: "fleet", Hash: "join-hash-xyz",
 		Region: "eu-west", Approval: domain.ApprovalAuto, CreatedAt: now,
 	}); err != nil {
 		t.Fatalf("create token: %v", err)
 	}
 	if err := src.Identities.Create(ctx, &domain.AgentIdentity{
-		SystemID: "sys-1", TenantID: "acme", APIKeyHash: "api-hash-123", CreatedAt: now,
+		SystemID: "sys-1", APIKeyHash: "api-hash-123", CreatedAt: now,
 	}); err != nil {
 		t.Fatalf("create identity: %v", err)
 	}
@@ -45,15 +45,16 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("append heartbeat: %v", err)
 	}
-	job := &domain.Job{ID: "job-1", TenantID: "acme", Module: "ftp", Runtime: domain.RuntimeNative, Total: 1, CreatedAt: now}
-	if err := src.Work.CreateJob(ctx, job); err != nil {
-		t.Fatalf("create job: %v", err)
+	dep := &domain.Deployment{ID: "dep-1", Module: "ftp", Runtime: domain.RuntimeNative, Total: 1, CreatedAt: now}
+	if err := src.Deploys.CreateDeployment(ctx, dep); err != nil {
+		t.Fatalf("create deployment: %v", err)
 	}
-	if err := src.Work.CreateTask(ctx, &domain.Task{
-		ID: "task-1", JobID: "job-1", TenantID: "acme", SystemID: "sys-1",
-		Module: "ftp", Runtime: domain.RuntimeNative, Status: domain.TaskScheduled, CreatedAt: now,
+	if err := src.Deploys.CreateService(ctx, &domain.Service{
+		ID: "svc-1", DeploymentID: "dep-1", SystemID: "sys-1",
+		Module: "ftp", Runtime: domain.RuntimeNative,
+		Desired: true, State: domain.ServiceRunning, CreatedAt: now,
 	}); err != nil {
-		t.Fatalf("create task: %v", err)
+		t.Fatalf("create service: %v", err)
 	}
 
 	dir := t.TempDir()
@@ -80,12 +81,12 @@ func TestSnapshotRoundTrip(t *testing.T) {
 		t.Fatalf("load: %v", err)
 	}
 
-	gotSys, err := dst.Systems.Get(ctx, "acme", "sys-1")
+	gotSys, err := dst.Systems.Get(ctx, "sys-1")
 	if err != nil || gotSys.Name != "edge-cam-01" || gotSys.MachineID != "m-abc" {
 		t.Fatalf("system not restored: %+v err=%v", gotSys, err)
 	}
 	// Machine-id dedupe must still resolve after restore.
-	if _, err := dst.Systems.GetByMachineID(ctx, "acme", "m-abc"); err != nil {
+	if _, err := dst.Systems.GetByMachineID(ctx, "m-abc"); err != nil {
 		t.Fatalf("machine-id index not restored: %v", err)
 	}
 	// Join key must still resolve by its hash.
@@ -102,9 +103,14 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	if err != nil || gotHB.Metrics.CPUPercent != 12.5 {
 		t.Fatalf("heartbeat not restored: %+v err=%v", gotHB, err)
 	}
-	gotTask, err := dst.Work.GetTask(ctx, "acme", "task-1")
-	if err != nil || gotTask.Module != "ftp" {
-		t.Fatalf("task not restored: %+v err=%v", gotTask, err)
+	// The operator's intent must survive a restart, so the agent is still told
+	// to keep this module running after the control plane comes back.
+	gotSvc, err := dst.Deploys.GetService(ctx, "svc-1")
+	if err != nil || gotSvc.Module != "ftp" || !gotSvc.Desired {
+		t.Fatalf("service not restored: %+v err=%v", gotSvc, err)
+	}
+	if _, err := dst.Deploys.GetDeployment(ctx, "dep-1"); err != nil {
+		t.Fatalf("deployment not restored: %v", err)
 	}
 }
 

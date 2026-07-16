@@ -14,8 +14,7 @@ import (
 type ctxKey int
 
 const (
-	ctxKeyAgent  ctxKey = iota // *domain.AgentIdentity for agent-authenticated routes
-	ctxKeyTenant               // tenant ID for operator routes
+	ctxKeyAgent ctxKey = iota // *domain.AgentIdentity for agent-authenticated routes
 )
 
 // recoverer converts panics into 500s and logs them, so a single bad request
@@ -50,10 +49,11 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 	})
 }
 
-// requireOperator authenticates a dashboard/CLI caller and resolves their
-// tenant. This scaffold trusts the X-Tenant-ID header alongside a static bearer
-// token from ARMADA_OPERATOR_TOKEN; production replaces this with the full
-// OAuth2/OIDC + RBAC flow described in docs/auth.md, keeping this signature.
+// requireOperator authenticates an operator caller. The platform manages a
+// single fleet, so there is no tenant to resolve: a valid operator token grants
+// access to all of it. This scaffold checks a static bearer token from
+// ARMADA_OPERATOR_TOKEN; production replaces this with the full OAuth2/OIDC +
+// RBAC flow described in docs/auth.md, keeping this signature.
 func (s *Server) requireOperator(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.operatorToken != "" {
@@ -62,13 +62,7 @@ func (s *Server) requireOperator(next http.Handler) http.Handler {
 				return
 			}
 		}
-		tenant := r.Header.Get("X-Tenant-ID")
-		if tenant == "" {
-			writeError(w, http.StatusBadRequest, "X-Tenant-ID header is required")
-			return
-		}
-		ctx := context.WithValue(r.Context(), ctxKeyTenant, tenant)
-		next.ServeHTTP(w, r.WithContext(ctx))
+		next.ServeHTTP(w, r)
 	})
 }
 
@@ -130,11 +124,6 @@ func (s *Server) verifyClientCert(r *http.Request, id *domain.AgentIdentity) err
 func agentFrom(ctx context.Context) *domain.AgentIdentity {
 	id, _ := ctx.Value(ctxKeyAgent).(*domain.AgentIdentity)
 	return id
-}
-
-func tenantFrom(ctx context.Context) string {
-	t, _ := ctx.Value(ctxKeyTenant).(string)
-	return t
 }
 
 func bearerToken(r *http.Request) string {

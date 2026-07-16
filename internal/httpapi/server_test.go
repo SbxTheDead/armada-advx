@@ -17,7 +17,7 @@ import (
 func newTestServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	db := memory.New()
-	fleet := service.NewFleet(db.Systems, db.JoinTokens, db.Identities, db.Telemetry, db.Work, service.Options{
+	fleet := service.NewFleet(db.Systems, db.JoinTokens, db.Identities, db.Telemetry, db.Deploys, service.Options{
 		HeartbeatInterval: time.Minute,
 	})
 	srv := httpapi.New(httpapi.Config{Fleet: fleet})
@@ -59,22 +59,23 @@ func TestHealthz(t *testing.T) {
 	}
 }
 
-func TestOperator_RequiresTenant(t *testing.T) {
+// The platform serves a single fleet, so an operator call carries no tenant and
+// must not be rejected for lacking one.
+func TestOperator_NeedsNoTenantHeader(t *testing.T) {
 	ts := newTestServer(t)
-	resp, _ := doJSON(t, http.MethodGet, ts.URL+"/api/v1/systems", nil, nil)
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("want 400 without tenant, got %d", resp.StatusCode)
+	resp, data := doJSON(t, http.MethodGet, ts.URL+"/api/v1/systems", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("want 200 with no tenant header, got %d: %s", resp.StatusCode, data)
 	}
 }
 
 func TestJoinFlowOverHTTP(t *testing.T) {
 	ts := newTestServer(t)
-	tenant := map[string]string{"X-Tenant-ID": "acme"}
 
 	// Operator creates a reusable join key.
 	resp, data := doJSON(t, http.MethodPost, ts.URL+"/api/v1/join-tokens", map[string]any{
 		"name": "fleet", "region": "eu", "tags": []string{"iot"},
-	}, tenant)
+	}, nil)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("create join token = %d: %s", resp.StatusCode, data)
 	}
@@ -120,7 +121,7 @@ func TestJoinFlowOverHTTP(t *testing.T) {
 	}
 
 	// The auto-registered system carries the key's presets and reads healthy.
-	resp, data = doJSON(t, http.MethodGet, ts.URL+"/api/v1/systems/"+enr.SystemID, nil, tenant)
+	resp, data = doJSON(t, http.MethodGet, ts.URL+"/api/v1/systems/"+enr.SystemID, nil, nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("get system = %d: %s", resp.StatusCode, data)
 	}

@@ -29,15 +29,15 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Enrollment. A join key is currently NOT required: an agent with no key is
-	// enrolled openly under the default tenant. The join-token machinery is left
-	// intact — pass a key and it is validated as before — so requiring keys again
-	// is a one-line change here, not a rebuild.
+	// enrolled openly. The join-token machinery is left intact — pass a key and
+	// it is validated as before — so requiring keys again is a one-line change
+	// here, not a rebuild.
 	var (
 		res *service.JoinResult
 		err error
 	)
 	if req.JoinToken == "" {
-		res, err = s.fleet.JoinOpen(r.Context(), s.defaultTenant, req.DeviceFacts)
+		res, err = s.fleet.JoinOpen(r.Context(), req.DeviceFacts)
 	} else {
 		res, err = s.fleet.JoinWithToken(r.Context(), req.JoinToken, req.DeviceFacts)
 	}
@@ -55,7 +55,7 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 	// a device cannot name itself into another system's identity.
 	if s.ca != nil && req.CSR != "" {
 		certPEM, err := s.ca.SignClientCSR([]byte(req.CSR),
-			res.System.ID, []string{res.System.TenantID}, tlsca.DefaultClientTTL)
+			res.System.ID, nil, tlsca.DefaultClientTTL)
 		if err != nil {
 			// A malformed CSR is the device's fault, but the enrollment itself
 			// already succeeded; fail loudly rather than silently handing back a
@@ -116,7 +116,6 @@ func (s *Server) handleCreateJoinToken(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	plaintext, tok, err := s.fleet.CreateJoinToken(r.Context(), service.NewJoinTokenInput{
-		TenantID:    tenantFrom(r.Context()),
 		Name:        req.Name,
 		Project:     req.Project,
 		Region:      req.Region,
@@ -139,7 +138,7 @@ func (s *Server) handleCreateJoinToken(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListJoinTokens(w http.ResponseWriter, r *http.Request) {
-	toks, err := s.fleet.ListJoinTokens(r.Context(), tenantFrom(r.Context()))
+	toks, err := s.fleet.ListJoinTokens(r.Context())
 	if err != nil {
 		writeDomainError(w, err)
 		return
@@ -151,7 +150,7 @@ func (s *Server) handleListJoinTokens(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRevokeJoinToken(w http.ResponseWriter, r *http.Request) {
-	if err := s.fleet.RevokeJoinToken(r.Context(), tenantFrom(r.Context()), r.PathValue("id")); err != nil {
+	if err := s.fleet.RevokeJoinToken(r.Context(), r.PathValue("id")); err != nil {
 		writeDomainError(w, err)
 		return
 	}
@@ -159,7 +158,7 @@ func (s *Server) handleRevokeJoinToken(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleApproveSystem(w http.ResponseWriter, r *http.Request) {
-	sys, err := s.fleet.ApproveSystem(r.Context(), tenantFrom(r.Context()), r.PathValue("id"))
+	sys, err := s.fleet.ApproveSystem(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeDomainError(w, err)
 		return

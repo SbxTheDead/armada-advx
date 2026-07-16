@@ -66,15 +66,15 @@ type fakeHandler struct {
 	beats  chan wire.Heartbeat
 }
 
-func (h *fakeHandler) Authenticate(apiKey string) (string, string, error) {
+func (h *fakeHandler) Authenticate(apiKey string) (string, error) {
 	h.gotKey = apiKey
 	if apiKey != "good-key" {
-		return "", "", fmt.Errorf("nope")
+		return "", fmt.Errorf("nope")
 	}
-	return "sys-1", "tenant-1", nil
+	return "sys-1", nil
 }
 
-func (h *fakeHandler) RecordHeartbeat(tenantID, systemID string, hb wire.Heartbeat) error {
+func (h *fakeHandler) RecordHeartbeat(systemID string, hb wire.Heartbeat) error {
 	h.beats <- hb
 	return nil
 }

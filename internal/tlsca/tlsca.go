@@ -216,8 +216,9 @@ func (ca *CA) IssueServer(hosts []string, ttl time.Duration) (certPEM, keyPEM []
 }
 
 // IssueClient issues a client certificate with the given common name. The CN
-// carries the agent's system ID and the organization its tenant, so the server
-// can derive an authenticated identity straight from the presented certificate.
+// carries the agent's system ID, so the server can derive an authenticated
+// identity straight from the presented certificate. org is free-form and is not
+// used for authorization.
 func (ca *CA) IssueClient(commonName string, org []string, ttl time.Duration) (certPEM, keyPEM []byte, err error) {
 	if commonName == "" {
 		return nil, nil, errors.New("tlsca: common name is required")

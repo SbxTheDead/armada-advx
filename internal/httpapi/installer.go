@@ -45,7 +45,8 @@ func psQuote(s string) string {
 
 const installShTemplate = `#!/bin/sh
 # Armada management-agent installer. Auto-detects OS/arch, installs, and enrolls.
-# Usage: curl -fsSL __SERVER__/manage?token=YOUR_TOKEN | sh
+# Usage: curl -fsSL __SERVER__/manage | sh            (keyless open enrollment)
+#    or: curl -fsSL __SERVER__/manage?join=KEY | sh   (redeem a join key)
 set -eu
 
 SERVER=__SERVER__
@@ -108,9 +109,9 @@ $SUDO install -m 0755 "$TMP" "$BIN_PATH"
 rm -f "$TMP"
 log "installed ${BIN_PATH}"
 
-if [ -z "${JOIN}" ] && [ -z "${TOKEN}" ]; then
-  die "no credential; pass ?join=KEY (reusable) or ?token=... (single-use)"
-fi
+# A credential is optional. With a ?join= key (or ?token=) the device redeems
+# it; with neither, it enrolls openly — the control plane accepts keyless joins.
+# Nothing to gate here.
 
 # --- install a service under whatever init system exists ---
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
@@ -177,7 +178,8 @@ log "done — this device is now bound to the fleet."
 `
 
 const installPs1Template = `# Armada management-agent installer for Windows.
-# Usage: iwr -useb __SERVER__/manage/install.ps1?join=YOUR_JOIN_KEY | iex
+# Usage: iwr -useb __SERVER__/manage/install.ps1 | iex            (keyless)
+#    or: iwr -useb __SERVER__/manage/install.ps1?join=KEY | iex   (join key)
 $ErrorActionPreference = 'Stop'
 
 $Server = __SERVER__
@@ -185,9 +187,8 @@ $Token  = __TOKEN__
 $Join   = __JOIN__
 if ([string]::IsNullOrEmpty($Token)) { $Token = $env:ARMADA_ENROLL_TOKEN }
 if ([string]::IsNullOrEmpty($Join))  { $Join  = $env:ARMADA_JOIN_TOKEN }
-if ([string]::IsNullOrEmpty($Join) -and [string]::IsNullOrEmpty($Token)) {
-  throw 'no credential; pass ?join=KEY (reusable) or ?token=... (single-use)'
-}
+# A credential is optional: with neither ?join= nor ?token=, the device enrolls
+# openly (the control plane accepts keyless joins).
 
 switch ($env:PROCESSOR_ARCHITECTURE) {
   'AMD64' { $Arch = 'amd64' }

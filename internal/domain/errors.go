@@ -10,7 +10,7 @@ var (
 	ErrNotFound = errors.New("resource not found")
 
 	// ErrAlreadyExists is returned on a uniqueness violation (e.g. duplicate
-	// system FQDN within a tenant).
+	// system FQDN).
 	ErrAlreadyExists = errors.New("resource already exists")
 
 	// ErrValidation wraps input that failed a domain invariant. Callers should

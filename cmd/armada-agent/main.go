@@ -1,6 +1,7 @@
 // Command armada-agent is the cross-platform management agent. It enrolls with
-// the control plane, then reports inventory and heartbeats and runs
-// administrator-approved maintenance tasks.
+// the control plane, then reports inventory and heartbeats and supervises the
+// administrator-approved modules deployed to this device — keeping them running
+// until the operator withdraws them.
 //
 // By design the agent contains no persistence beyond its own identity file, no
 // stealth, no credential harvesting, no privilege escalation, and no defense

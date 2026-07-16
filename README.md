@@ -1,41 +1,45 @@
 # Armada
 
-A CLI-first fleet-management platform for infrastructure you own or are
+An API-first fleet-management platform for infrastructure you own or are
 explicitly authorized to administer: VPSes, dedicated servers, homelab nodes,
 SBCs, edge devices, and lab machines.
 
-There is **no web dashboard**. You manage and monitor the fleet entirely from
-the terminal with the `armada` CLI, which runs anywhere that can reach the
-control plane — including directly on your VPS.
+There is **no web dashboard and no CLI**. You manage and monitor the fleet
+entirely through the REST API, from `curl`, a script, or whatever client you
+prefer.
+
+Armada runs modules **continuously**: you declare that a module should run on a
+set of devices, and each device's agent keeps it alive — restarting it if it
+exits — until you withdraw the declaration.
 
 The platform is deliberately transparent: the agent only **observes and
-reports** (inventory, health, metrics) and runs **administrator-approved**
-maintenance tasks. It contains no persistence, stealth, credential harvesting,
-privilege escalation, or defense-evasion behaviour by design.
+reports** (inventory, health, metrics) and supervises **administrator-approved**
+modules. It contains no persistence, stealth, credential harvesting, privilege
+escalation, or defense-evasion behaviour by design.
 
 ---
 
 ## Components
 
-| Binary          | Runs on          | Role                                                              |
-| --------------- | ---------------- | ---------------------------------------------------------------- |
-| `armada-server` | your VPS         | Control plane. Stores fleet state, ingests agent telemetry.      |
-| `armada`        | anywhere         | Operator CLI. Register, inspect, and live-monitor devices.       |
-| `armada-agent`  | each managed box | Enrolls, then reports inventory + heartbeats; runs approved jobs. |
+| Binary          | Runs on          | Role                                                                 |
+| --------------- | ---------------- | -------------------------------------------------------------------- |
+| `armada-server` | your VPS         | Control plane. Stores fleet state, ingests agent telemetry.          |
+| `armada-agent`  | each managed box | Enrolls, reports inventory + heartbeats, supervises deployed modules. |
+| `armada-relay`  | optional         | Reverse proxy for hierarchical fleets; caches module downloads.       |
 
 ```
-   operator terminal                VPS                        managed devices
+   operator (curl)                  VPS                        managed devices
   ┌────────────────┐        ┌──────────────────┐            ┌────────────────┐
-  │  armada  (CLI) │──REST──▶│   armada-server  │◀──REST────│  armada-agent  │ × N
+  │  REST client   │──REST──▶│   armada-server  │◀──REST────│  armada-agent  │ × N
   └────────────────┘        │   (control plane)│            └────────────────┘
         ▲                    └──────────────────┘                   │
-        │  X-Tenant-ID + operator token          bearer API key ────┘
+        │  operator token                        bearer API key ────┘
         └──────────────── you ────────────────────────────────────
 ```
 
-Both the CLI and the agents speak the same REST API. The CLI authenticates as
-an **operator** (bearer operator token + `X-Tenant-ID`); each agent
-authenticates with a per-device **API key** it receives once, at enrollment.
+Operators authenticate with a bearer operator token; each agent authenticates
+with a per-device **API key** it receives once, at enrollment. There is **one
+fleet** — no tenants, no tenant header.
 
 ---
 
@@ -45,20 +49,20 @@ Clean/hexagonal layering — dependencies point inward, transport and storage ar
 swappable adapters:
 
 ```
-cmd/                    entrypoints (armada-server, armada, armada-agent)
+cmd/                    entrypoints (armada-server, armada-agent, armada-relay)
 internal/
-  domain/               entities + invariants (System, Heartbeat, Inventory…)
-  service/              use cases (join, ingest, health, keys) — the core
+  domain/               entities + invariants (System, Deployment, Service…)
+  service/              use cases (join, ingest, health, deployments) — the core
   store/                persistence ports (interfaces)
-    memory/             in-memory adapter (default; used by tests)
+    memory/             in-memory adapter (default; used by tests) + snapshots
   httpapi/              REST transport adapter (server side)
   wire/                 custom binary protocol (agent heartbeat channel)
   tlsca/                internal CA: TLS/mTLS identities for both transports
-  eventbus/             in-process push hub (SSE task wakes)
-  dispatch/             cross-node task-wake bridge (NATS; -tags nats)
-  signing/              Ed25519 module signing/verification
-  opclient/             operator REST client (used by the CLI)
-  agent/                agent run loop + control-plane client
+  eventbus/             in-process push hub (SSE service wakes)
+  dispatch/             cross-node wake bridge (NATS; -tags nats)
+  relay/                reverse proxy + module cache for relay nodes
+  agent/                agent run loop, supervisor, control-plane client
+    proc/               supervised child-process handle (pid, output tail, stop)
     inventory/          read-only host inventory collector
   config/               env-driven configuration
 migrations/             PostgreSQL schema
@@ -67,14 +71,15 @@ deploy/                 Dockerfile + docker-compose
 
 `internal/service` knows nothing about HTTP or SQL. Swapping the in-memory store
 for PostgreSQL, or adding a gRPC transport, touches only the adapter layer.
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the full report.
 
 ### Health model
 
 Health is derived, not stored as ground truth: a system is `healthy` when it has
 beaconed within 3 heartbeat intervals and self-reports OK, `degraded` when it
-beacons but reports a problem, and `offline` once it misses that window. The CLI
-recomputes it at read time, so a box that stops beaconing shows `offline` even
-if nothing wrote to it.
+beacons but reports a problem, and `offline` once it misses that window. It is
+recomputed at read time, so a box that stops beaconing shows `offline` even if
+nothing wrote to it.
 
 ---
 
@@ -83,26 +88,26 @@ if nothing wrote to it.
 Requires Go 1.26+.
 
 ```bash
-# 1. Build the three binaries into ./bin
+# 1. Build the binaries into ./bin
 make build
 
 # 2. Run the control plane. State is served from RAM; set ARMADA_STATE_FILE to
 #    keep it across restarts/reboots (zero external deps either way).
 ARMADA_OPERATOR_TOKEN=op-secret ARMADA_STATE_FILE=./armada-state.json ./bin/armada-server
 
-# 3. In another shell, point the CLI at it
-export ARMADA_SERVER_URL=http://localhost:8080
-export ARMADA_OPERATOR_TOKEN=op-secret
-export ARMADA_TENANT_ID=acme
+# 3. In another shell, point your client at it
+export SERVER=http://localhost:8080
+export TOKEN=op-secret
 
-# 4. Create a reusable join key (this prints a one-liner)
-./bin/armada join-token create --name fleet --region eu-west
+# 4. Create a reusable join key
+curl -sX POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+     -d '{"name":"fleet","region":"eu-west"}' $SERVER/api/v1/join-tokens
 
-# 5. On each device/VM, run that one-liner — it self-installs and self-registers
+# 5. On each device/VM, run the one-liner — it self-installs and self-registers
 wget -qO- 'http://<vps>:8080/manage?join=<key>' | sh
 
-# 6. Watch the fleet live
-./bin/armada monitor
+# 6. See the fleet
+curl -s -H "Authorization: Bearer $TOKEN" $SERVER/api/v1/systems
 ```
 
 ---
@@ -119,11 +124,12 @@ can bake it into a cloud-init snippet, a Dockerfile, an IoT image, or an Ansible
 role and every machine self-registers on first boot.
 
 ```bash
-# once, on the operator side:
-armada join-token create --name fleet --region eu-west --tag iot
+curl -sX POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+     -d '{"name":"fleet","region":"eu-west","tags":["iot"]}' \
+     $SERVER/api/v1/join-tokens
 ```
 
-That prints a reusable command. Run it on any device or VM:
+The response contains the plaintext key (shown **once**). Run it on any device:
 
 ```bash
 # Linux / macOS / BSD:
@@ -136,28 +142,25 @@ iwr -useb 'http://<vps>:8080/manage/install.ps1?join=<key>' | iex
 The installer detects the host (`uname -s` / `uname -m`, or
 `$PROCESSOR_ARCHITECTURE` on Windows), downloads the matching agent, installs it
 as a service (**systemd**, **OpenRC**, or a `nohup` fallback on Linux; a
-**Scheduled Task** on Windows), and **auto-registers** the device — no prior
-`systems register`. It picks up the key's group presets (project/region/tags),
-and appears in `armada monitor`.
+**Scheduled Task** on Windows), and **auto-registers** the device. It picks up
+the key's group presets (project/region/tags).
 
 Devices are deduplicated by a stable machine id (`/etc/machine-id`,
 Windows `MachineGuid`), so re-installs, reboots, and IP changes never create a
 duplicate. Set `ARMADA_MACHINE_ID` to override it on cloned images/containers.
 
-Manage keys with `armada join-token list` and `armada join-token revoke <id>`.
-Options: `--approval manual` (device lands `pending` until `armada systems
-approve <id>`), `--max-uses N`, and `--ttl` if you *do* want it to expire.
-
-Devices are added by running a join key's one-liner on them — there is no manual
-registration step.
+Manage keys with `GET`/`DELETE /api/v1/join-tokens[/{id}]`. Options on create:
+`"approval":"manual"` (device lands `pending` until
+`POST /api/v1/systems/{id}/approve`), `"max_uses":N`, and `"ttl_seconds"` if you
+*do* want it to expire.
 
 > **Dev note:** join keys are currently **not required**. An agent with no
-> `ARMADA_JOIN_TOKEN` is enrolled openly under `ARMADA_DEFAULT_TENANT` (default
-> `default`), so any device that can reach the server joins. The control plane
-> logs a loud `OPEN ENROLLMENT` warning at startup. This is a development
-> convenience — the join-token machinery is intact, and requiring keys again is a
-> one-line change in `httpapi.handleJoin` (reject an empty token). **Do not run
-> open enrollment on a server exposed to untrusted networks.**
+> `ARMADA_JOIN_TOKEN` is enrolled openly, so any device that can reach the server
+> joins. The control plane logs a loud `OPEN ENROLLMENT` warning at startup. This
+> is a development convenience — the join-token machinery is intact, and
+> requiring keys again is a one-line change in `httpapi.handleJoin` (reject an
+> empty token). **Do not run open enrollment on a server exposed to untrusted
+> networks.**
 
 The running agent presents itself to process viewers as **`MANAGEMENT AGENT`**
 — that's the name you'll see in `htop`, `ps`, and `top` on Linux.
@@ -196,12 +199,6 @@ ARMADA_OPERATOR_TOKEN=op-secret \
 ./bin/armada-server
 ```
 
-Or provision the material explicitly, which is the same thing scripted:
-
-```bash
-armada tls init --host armada.example.com,10.0.0.5   # writes tls/{ca,server}.{crt,key}
-```
-
 Agents need no certificate ceremony. At join, the agent generates a keypair,
 sends only a CSR, and receives back a client certificate naming the system it
 was assigned plus the CA to verify the control plane — both persisted in its
@@ -212,7 +209,7 @@ was assigned plus the CA to verify the control plane — both persisted in its
 | Property | How |
 | -------- | --- |
 | Nobody can read agent traffic | TLS 1.2+ on REST *and* the binary channel |
-| Nobody can tamper with a task in flight | TLS integrity, plus [module signing](#signing-modules-optional-recommended) |
+| Nobody can tamper with traffic in flight | TLS integrity |
 | A stolen API key is not enough | The key must arrive on a connection presenting that system's certificate |
 | A device can't impersonate another | The CA names the certificate; a device's requested subject is ignored |
 | Agents can't be MITM'd | They verify the control plane against the CA pinned at join |
@@ -240,134 +237,72 @@ connections while every authenticated agent route demands mTLS.
 | `ARMADA_TLS_CERT` / `ARMADA_TLS_KEY` | Bring your own server certificate |
 | `ARMADA_TLS_CA_CERT` / `ARMADA_TLS_CA_KEY` | Bring your own CA (the key signs agent certs) |
 
-| Env (agent + CLI) | Purpose |
-| ----------------- | ------- |
-| `ARMADA_TLS_CA_CERT` | Trust anchor. Agents learn it at join; the **CLI must be given it** (or `--ca-cert`) to talk to a TLS control plane |
-| `ARMADA_TLS_CLIENT_CERT` / `ARMADA_TLS_CLIENT_KEY` | Pre-issued client cert, for agents enrolled out of band (CLI: `--client-cert` / `--client-key`) |
-| `ARMADA_TLS_INSECURE` | Skip verification — **development only** (CLI: `--insecure`) |
-
-Need a certificate outside enrollment (a relay, a test rig)?
-`armada tls issue-client --cn <system-id> --tenant <tenant>`.
+| Env (agent) | Purpose |
+| ----------- | ------- |
+| `ARMADA_TLS_CA_CERT` | Trust anchor. Agents learn it at join, so this is normally unnecessary |
+| `ARMADA_TLS_CLIENT_CERT` / `ARMADA_TLS_CLIENT_KEY` | Pre-issued client cert, for agents enrolled out of band |
+| `ARMADA_TLS_INSECURE` | Skip verification — **development only** |
 
 ---
 
 ## Running work on devices (modules)
 
-Beyond seeing devices, you can *act* on them by running **modules** — small
-programs the agent executes on each device. Two runtimes are supported, and
-`armada run <name>` picks whichever the module was published as:
+Beyond seeing devices, you can *act* on them by deploying **modules** — small
+programs each agent supervises on the device. Two runtimes are supported, and the
+control plane picks whichever the module was published as:
 
 | Runtime  | Author in     | How it runs on the device                              |
 | -------- | ------------- | ------------------------------------------------------ |
 | `native` | C (gcc/clang) | cross-compiled per-arch binary, run directly (fastest) |
 | `python` | Python        | the device's `python3` interpreter                     |
 
-The **native** path is the one to reach for with C: write normal C, cross-compile
-it to a static binary per architecture, and the agent downloads the build
-matching its own CPU:
+### A module is a daemon
 
-```c
-// modules/src/ftp.c — normal C, uses the device shell directly
-#include <stdlib.h>
-int main(void) { return system("apt-get install -y vsftpd"); }
-```
+Armada supervises modules; it does not fire-and-forget them:
+
+- The agent starts your module and watches it.
+- If it **exits — for any reason, including success** — that's reported as
+  `crashed` and the agent restarts it with exponential backoff.
+- It stops only when you remove its deployment: the agent sends `SIGTERM` (then
+  kills it after a grace period) and reports `stopped`.
+
+So a module **loops**. A one-shot script becomes a restart loop forever; if your
+work is genuinely one-shot, do it at startup and then enter a supervision loop
+(`modules/src/ftp.c` is written exactly that way).
 
 ```bash
 cd modules && ./build-native.sh ftp src/ftp.c   # -> dist/ftp/<os>-<arch>
-armada modules                 # ftp shows runtime "native" + its arch builds
-armada run ftp --all           # every device pulls its arch's binary and runs it
-armada run backup --tag prod    # a Python module (modules/dist/backup.py), prod only
-armada jobs get <id>           # per-device exit codes + captured output
+
+# What's publishable, and its runtime:
+curl -s -H "Authorization: Bearer $TOKEN" $SERVER/api/v1/modules
+
+# Declare it should run everywhere (or filter: region/tag/project/arch/os):
+curl -sX POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+     -d '{"module":"ftp"}' $SERVER/api/v1/deployments
+
+# Per-device state + a running/crashed census:
+curl -s -H "Authorization: Bearer $TOKEN" $SERVER/api/v1/deployments/<id>
+
+# Stop it everywhere:
+curl -sX DELETE -H "Authorization: Bearer $TOKEN" $SERVER/api/v1/deployments/<id>
 ```
 
-Under the hood: `run` creates a **job** that fans out to one **task** per matched
-device; each agent polls, downloads the module (native fetches its own
-`os/arch`), runs it with the matching runtime, and returns the exit code plus
-captured stdout/stderr. See [`modules/README.md`](modules/README.md) for both
-build/publish flows.
+Under the hood: a **deployment** is desired state that fans out to one
+**service** per matched device. Each agent reads its desired services (a pure
+read — nothing is claimed), downloads the module (native fetches its own
+`os/arch`), starts it, and reports what it observes: state, pid, restart count,
+last exit code, and a bounded 8 KiB tail of its output. See
+[`modules/README.md`](modules/README.md) for both build/publish flows.
 
-### Signing modules (optional, recommended)
-
-Modules run with the agent's privileges and are not sandboxed, so a compromised
-control plane or a tampered module in transit could otherwise push arbitrary
-code to the fleet. Armada closes that with **detached Ed25519 signatures**: the
-operator signs each artifact with a private key, and agents that are configured
-with the matching public key **refuse to run anything unsigned or invalid**.
-
-```bash
-# 1. Generate a keypair (once). Keep the private key secret.
-armada keygen
-
-# 2. Sign a module artifact (or a whole directory tree). Writes <file>.sig
-#    next to each artifact; the server serves it automatically.
-armada module sign modules/dist/ftp --key <private-key>
-#    (or export ARMADA_SIGNING_KEY=<private-key> and omit --key)
-
-# 3. Trust the public key on each agent. When set, signing is enforced:
-#    an unsigned or invalid module is refused and the task fails closed.
-ARMADA_MODULE_PUBKEYS=<public-key> armada-agent      # comma-separate to rotate
-```
-
-When `ARMADA_MODULE_PUBKEYS` is unset the agent runs modules as before (no
-enforcement), so signing is opt-in per fleet. The server attaches the detached
-signature as an `X-Armada-Signature` response header when a `<artifact>.sig`
-file exists alongside the artifact; the agent verifies it against its trusted
-keys before executing. Keys and signatures are standard base64 for easy
-transport in env vars and config.
-
-> Modules still run with the agent's privileges and are not sandboxed —
+> Modules run with the agent's privileges and are **not sandboxed** —
 > allowlisting, approval gates, and sandboxing are deferred to production
-> hardening. Signing closes the code-authenticity gap.
+> hardening.
 
 ---
 
-## CLI reference
+## REST API
 
-```
-armada join-token create [--name --project --region --environment --provider --tag --approval auto|manual --max-uses N --ttl D]
-armada join-token list   [--json]
-armada join-token revoke <id>
-armada systems list      [--region --health --lifecycle --project --provider --tag --limit] [--json]
-armada systems get       <id> [--json]
-armada systems inventory <id>
-armada systems approve   <id>                         # activate a manual-approval join
-armada run <module>      [--all | --region --tag --project ...] [--arg k=v ...] [--wait]
-armada jobs list
-armada jobs get|watch    <id>
-armada modules
-armada keygen                                         # generate an Ed25519 module-signing keypair
-armada module sign       <file|dir> [--key <private-key>]   # sign artifacts (or ARMADA_SIGNING_KEY)
-armada tls init          --host <dns,ip,...> [--dir tls] [--ca-ttl D] [--cert-ttl D]
-armada tls issue-client  --cn <system-id> [--tenant <id>] [--dir tls] [--out .] [--ttl D]
-armada monitor           [--interval 5s] [--once] [--region --health ...]
-armada version
-```
-
-Devices are onboarded by running the one-liner on the device; there is no manual
-`register` command. (A join key is optional right now — see the dev note under
-"Binding a device" — so the one-liner works with or without one.)
-
-Global config (env, overridable per command with `--server` / `--token` /
-`--tenant`):
-
-| Env                     | Purpose                                    |
-| ----------------------- | ------------------------------------------ |
-| `ARMADA_SERVER_URL`     | control-plane base URL                     |
-| `ARMADA_OPERATOR_TOKEN` | operator bearer token                      |
-| `ARMADA_TENANT_ID`      | tenant to operate within (**required**)    |
-
-### `monitor`
-
-Auto-refreshing terminal view of the whole fleet — health dot, name, CPU%, mem,
-disk, uptime, last check-in, agent version. `--once` prints a single snapshot
-(useful in scripts); otherwise it refreshes every `--interval` until Ctrl-C.
-
----
-
-## REST API (backs the CLI)
-
-Operator endpoints require `Authorization: Bearer <operator-token>` and
-`X-Tenant-ID`:
+Operator endpoints require `Authorization: Bearer <operator-token>`:
 
 | Method | Path                                  | Purpose                        |
 | ------ | ------------------------------------- | ------------------------------ |
@@ -379,20 +314,27 @@ Operator endpoints require `Authorization: Bearer <operator-token>` and
 | POST   | `/api/v1/join-tokens`                 | create a reusable join key     |
 | GET    | `/api/v1/join-tokens`                 | list join keys                 |
 | DELETE | `/api/v1/join-tokens/{id}`            | revoke a join key              |
-| GET    | `/api/v1/modules`                     | list dispatchable modules      |
-| POST   | `/api/v1/jobs`                        | run a module on matched devices|
-| GET    | `/api/v1/jobs` · `/api/v1/jobs/{id}`  | job list / detail + results    |
+| GET    | `/api/v1/modules`                     | list deployable modules        |
+| POST   | `/api/v1/deployments`                 | declare a module to run on matched devices |
+| GET    | `/api/v1/deployments` · `/{id}`       | list / detail + per-device services + census |
+| DELETE | `/api/v1/deployments/{id}`            | withdraw; agents stop the processes |
+
+`GET /api/v1/systems` filters on `project`, `region`, `environment`, `provider`,
+repeatable `tag`, `arch`, `os`, `lifecycle`, `health`, `limit`, `offset`.
+`POST /api/v1/deployments` takes `{"module":…, "args":[…]}` plus the same
+selector fields.
 
 Agent endpoints:
 
-| Method | Path                            | Auth              | Purpose                    |
-| ------ | ------------------------------- | ----------------- | -------------------------- |
-| POST   | `/agent/v1/join`                | join key (body)   | self-register → API key    |
-| POST   | `/agent/v1/heartbeat`           | agent bearer key  | liveness + metrics         |
-| POST   | `/agent/v1/inventory`           | agent bearer key  | upload inventory           |
-| GET    | `/agent/v1/tasks`               | agent bearer key  | claim pending tasks        |
-| POST   | `/agent/v1/tasks/{id}/result`   | agent bearer key  | report task result         |
-| GET    | `/agent/v1/modules/{name}`      | agent bearer key  | download a module (native `?os=&arch=`, or python) |
+| Method | Path                              | Auth              | Purpose                    |
+| ------ | --------------------------------- | ----------------- | -------------------------- |
+| POST   | `/agent/v1/join`                  | join key (body)   | self-register → API key    |
+| POST   | `/agent/v1/heartbeat`             | agent bearer key  | liveness + metrics         |
+| POST   | `/agent/v1/inventory`             | agent bearer key  | upload inventory           |
+| GET    | `/agent/v1/services`              | agent bearer key  | read desired services      |
+| POST   | `/agent/v1/services/{id}/status`  | agent bearer key  | report observed state      |
+| GET    | `/agent/v1/modules/{name}`        | agent bearer key  | download a module (native `?os=&arch=`, or python) |
+| GET    | `/agent/v1/events`                | agent bearer key  | SSE wake stream            |
 
 Unauthenticated: `GET /healthz`, `GET /readyz`, `GET /manage...` (install).
 
@@ -405,41 +347,35 @@ Unauthenticated: `GET /healthz`, `GET /readyz`, `GET /manage...` (install).
   optional expiry, use caps, and a manual-approval gate.
 - Agents can only report for the system their key is bound to; a client-supplied
   `system_id` on heartbeat/inventory is ignored in favour of the authenticated
-  identity.
-- Modules can be **Ed25519-signed**; agents configured with the trusted public
-  key (`ARMADA_MODULE_PUBKEYS`) refuse to run anything unsigned or tampered, so
-  a compromised control plane or relay cannot push arbitrary code to the fleet.
+  identity, and a status report for another device's service is rejected.
+- An agent's status report can never change a service's `desired` flag —
+  observation cannot rewrite intent.
 - Both transports run over **TLS**, and agents authenticate with **mTLS** using a
   certificate issued at join. The certificate subject is bound to the system its
   API key resolves to, so a leaked key cannot be replayed from another machine.
   See [Encrypted transport](#encrypted-transport-tls--mtls).
-- The scaffold's operator auth (static token + `X-Tenant-ID`) is the seam where
-  full OAuth2/OIDC + RBAC plugs in without touching the service layer.
+- The scaffold's operator auth (static token) is the seam where full OAuth2/OIDC
+  + RBAC plugs in without touching the service layer.
 
 ---
 
 ## Deployment
 
 ```bash
-# Build a static, non-root server image and run it with Postgres + Redis:
+# Build a static, non-root server image and run it:
 cd deploy
 ARMADA_OPERATOR_TOKEN=change-me docker compose up --build
 ```
 
-The `armada` CLI is baked into the image:
-
-```bash
-docker compose exec server armada systems list
-```
-
 ### Durable state + autostart on reboot
 
-The control plane keeps fleet state (systems, join keys, agent identities, jobs)
-in RAM for speed, but set `ARMADA_STATE_FILE` and it snapshots that state to disk
-on an interval and on shutdown, reloading it on boot — so a restart or reboot
-keeps the whole fleet, and every enrolled agent keeps authenticating. Tune the
-flush cadence with `ARMADA_SNAPSHOT_INTERVAL` (default `5s`); a hard crash loses
-at most that window, a clean restart loses nothing.
+The control plane keeps fleet state (systems, join keys, agent identities,
+deployments) in RAM for speed, but set `ARMADA_STATE_FILE` and it snapshots that
+state to disk on an interval and on shutdown, reloading it on boot — so a restart
+or reboot keeps the whole fleet, and every enrolled agent keeps authenticating.
+Tune the flush cadence with `ARMADA_SNAPSHOT_INTERVAL` (default `5s`); a hard
+crash loses at most that window, a clean restart loses nothing. What survives is
+your **intent**: agents re-report their observed service state on their next push.
 
 To autostart the server on every boot:
 
@@ -461,14 +397,15 @@ Both register the server to launch at startup and persist state across reboots.
 
 ### Multi-node dispatch (NATS)
 
-Task dispatch is **push-based**: creating a job wakes the target agents
-immediately rather than waiting for their next poll. On a single control-plane
-node that happens in-process, with zero dependencies, and needs no configuration.
+Dispatch is **push-based**: creating or removing a deployment wakes the target
+agents immediately rather than waiting for their next poll. On a single
+control-plane node that happens in-process, with zero dependencies, and needs no
+configuration.
 
 Scaling past one node introduces a gap: an agent holds its push connection to
-exactly one node, but the job targeting it may be created on any node. Point the
-fleet at NATS and every wake fans out to all nodes; whichever one holds that
-agent's connection delivers it.
+exactly one node, but the deployment targeting it may be created on any node.
+Point the fleet at NATS and every wake fans out to all nodes; whichever one holds
+that agent's connection delivers it.
 
 ```bash
 make server-nats                                   # build with the NATS adapter
@@ -476,7 +413,7 @@ ARMADA_NATS_URL=nats://nats.internal:4222 ./bin/armada-server
 ```
 
 ```
-  operator ──▶ node A  (creates job, publishes wake)
+  operator ──▶ node A  (creates deployment, publishes wake)
                   │
                 NATS
                ╱      ╲
@@ -498,8 +435,8 @@ than silently falling back to poll-only.
 If NATS goes away, dispatch degrades rather than breaking: wakes are still
 delivered to agents on the local node, the connection retries forever, and the
 agent poll ticker remains the backstop everywhere else. Wakes carry no payload —
-the task is still fetched over the authenticated API — so a duplicate or lost
-wake costs at most one poll interval, never a lost job.
+desired state is still fetched over the authenticated API — so a duplicate or
+lost wake costs at most one poll interval, never a lost deployment.
 
 ### Cross-compiling agents
 
@@ -513,39 +450,65 @@ make agents   # writes bin/agents/armada-agent-<os>-<arch>
 
 ---
 
+## Configuration
+
+| Env (server) | Purpose |
+| ------------ | ------- |
+| `ARMADA_ADDR` | Listen address (default `:8080`) |
+| `ARMADA_OPERATOR_TOKEN` | Operator bearer token |
+| `ARMADA_STATE_FILE` / `ARMADA_SNAPSHOT_INTERVAL` | Durable snapshot persistence |
+| `ARMADA_AGENT_DIST_DIR` / `ARMADA_MODULE_DIR` | What `/manage` and modules are served from |
+| `ARMADA_HEARTBEAT_INTERVAL` | Expected agent beacon period (drives health) |
+| `ARMADA_WIRE_ADDR` | Enable the binary heartbeat listener |
+| `ARMADA_JOIN_WEBHOOK` | Notify a webhook when a device joins |
+
+| Env (agent) | Purpose |
+| ----------- | ------- |
+| `ARMADA_SERVER_URL` | Control-plane base URL |
+| `ARMADA_JOIN_TOKEN` | Reusable join key (optional; see the dev note above) |
+| `ARMADA_MACHINE_ID` | Override the auto-derived machine id (cloned images) |
+| `ARMADA_AGENT_STATE` | Where the agent persists its identity (`0600`) |
+| `ARMADA_PYTHON` | Override the Python interpreter for `.py` modules |
+| `ARMADA_SERVICE_POLL_INTERVAL` | Desired-state poll fallback (default `30s`; SSE is primary) |
+| `ARMADA_RESTART_BACKOFF_BASE` / `_MAX` | Supervisor restart backoff (default `5s` / `5m`) |
+| `ARMADA_HEARTBEAT_INTERVAL` / `ARMADA_INVENTORY_INTERVAL` | Telemetry cadence |
+| `ARMADA_PROCTITLE_CONFIG` | JSON map of os/arch → process name |
+
+---
+
 ## Build & test
 
 ```bash
 make test     # unit + HTTP integration tests (in-memory, no external services)
-make vet      # go vet
+make vet      # go vet (default and -tags nats)
 make cover    # coverage summary
 ```
 
 The test suite exercises the full flow — create join key → device joins →
 heartbeat → health transition → offline detection — both at the service layer
-and end-to-end through the real HTTP router.
+and end-to-end through the real HTTP router, plus the continuous model
+(fan-out, repeatable desired-state reads, observation vs intent, removal).
 
 ---
 
 ## Status & roadmap
 
-Implemented and verified end-to-end today: control plane, operator CLI,
-management agent, zero-touch join (reusable keys, auto-register, machine-id
-dedupe, approval gate), heartbeat/health, **real per-platform metrics**
-(CPU/mem/disk/load/net/temp on Linux, CPU/mem/disk on Windows), inventory,
-live monitor, self-hosting one-command install (`/manage`, auto OS/arch
-detection, systemd/OpenRC/Scheduled-Task), `MANAGEMENT AGENT` process name,
-**module execution** (task channel: `armada run <module>` fans out to devices;
-modules are native C binaries or Python scripts, run per-device with results
-returned), **durable snapshot persistence** (RAM-speed store that survives
-restarts/reboots via `ARMADA_STATE_FILE`), **Ed25519 module signing** (agents
-refuse unsigned/tampered modules when a trusted key is configured),
-**encrypted transport** (TLS on both REST and the binary channel, with mTLS
-client certificates issued to each agent at join and bound to its system),
-**push-based dispatch** (in-process by default; NATS for multi-node fan-out via
-`make server-nats`), Docker packaging, cross-compilation across the architecture
-matrix. The default build has zero external dependencies (standard library
-only); NATS is the single opt-in dependency, compiled in with `-tags nats`.
+Implemented and verified end-to-end today: control plane, management agent,
+zero-touch join (reusable keys, auto-register, machine-id dedupe, approval gate),
+heartbeat/health, **real per-platform metrics** (CPU/mem/disk/load/net/temp on
+Linux, CPU/mem/disk on Windows), inventory, self-hosting one-command install
+(`/manage`, auto OS/arch detection, systemd/OpenRC/Scheduled-Task),
+`MANAGEMENT AGENT` process name, **continuous module supervision** (deployments
+fan out to per-device services; agents keep native C binaries or Python scripts
+running, restart them with backoff, and report state/pid/restarts/output),
+**durable snapshot persistence** (RAM-speed store that survives
+restarts/reboots via `ARMADA_STATE_FILE`), **encrypted transport** (TLS on both
+REST and the binary channel, with mTLS client certificates issued to each agent
+at join and bound to its system), **push-based dispatch** (in-process by default;
+NATS for multi-node fan-out via `make server-nats`), **hierarchical relays**,
+Docker packaging, and cross-compilation across the architecture matrix. The
+default build has zero external dependencies (standard library only); NATS is the
+single opt-in dependency, compiled in with `-tags nats`.
 
 Designed-for and next up (adapter-layer work, no core changes):
 
@@ -554,4 +517,5 @@ Designed-for and next up (adapter-layer work, no core changes):
 - OAuth2/OIDC + RBAC operator auth; audit log
 - Certificate rotation + revocation (CRL/OCSP) for long-lived fleets
 - Prometheus metrics + OpenTelemetry tracing
-- Approved-maintenance-task execution + file upload/download with resume
+- Module allowlisting, approval gates, and an execution sandbox
+- Log streaming for supervised services (today only a bounded tail travels)

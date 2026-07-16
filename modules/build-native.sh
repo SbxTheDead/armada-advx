@@ -58,4 +58,4 @@ echo
 echo "done. published builds for '${NAME}':"
 ls -1 "${OUT}"
 echo
-echo "run it fleet-wide:  armada run ${NAME} --all"
+echo "deploy it fleet-wide:  curl -X POST \$SERVER/api/v1/deployments -d '{\"module\":\"${NAME}\"}'"

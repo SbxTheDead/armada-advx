@@ -72,30 +72,28 @@ func run(log *slog.Logger) error {
 		return err
 	}
 
-	// Push hub: wakes agents the instant a task is created (SSE). Zero-dep and
-	// single-node on its own; with ARMADA_NATS_URL the same wakes fan across
-	// every control-plane node behind the identical Notifier interface.
+	// Push hub: wakes agents the instant their desired services change (SSE).
+	// Zero-dep and single-node on its own; with ARMADA_NATS_URL the same wakes
+	// fan across every control-plane node behind the identical Notifier
+	// interface.
 	hub := eventbus.New()
 	var notifier service.Notifier = hub
 	if cfg.NATSURL != "" {
 		bridge, err := dispatch.Connect(cfg.NATSURL, cfg.NATSSubjectPrefix, hub, log)
 		if err != nil {
-			return fmt.Errorf("task dispatch: %w", err)
+			return fmt.Errorf("service dispatch: %w", err)
 		}
 		defer bridge.Close()
 		notifier = bridge
-		log.Info("task dispatch: NATS (multi-node)",
+		log.Info("service dispatch: NATS (multi-node)",
 			"url", cfg.NATSURL, "subject_prefix", cfg.NATSSubjectPrefix)
 	} else {
-		log.Info("task dispatch: in-process push hub (single node)")
+		log.Info("service dispatch: in-process push hub (single node)")
 	}
 
-	fleet := service.NewFleet(db.Systems, db.JoinTokens, db.Identities, db.Telemetry, db.Work, service.Options{
+	fleet := service.NewFleet(db.Systems, db.JoinTokens, db.Identities, db.Telemetry, db.Deploys, service.Options{
 		Notifier:          notifier,
 		HeartbeatInterval: cfg.HeartbeatInterval,
-		MaxRetries:        cfg.TaskRetries,
-		BackoffBase:       cfg.TaskBackoffBase,
-		BackoffMax:        cfg.TaskBackoffMax,
 	})
 
 	srv := httpapi.New(httpapi.Config{
@@ -108,16 +106,14 @@ func run(log *slog.Logger) error {
 		Events:            hub,
 		CA:                ca,
 		RequireClientCert: cfg.TLSRequireClientCert,
-		DefaultTenant:     cfg.DefaultTenant,
 	})
 	warnIfNoAgents(log, cfg.AgentDistDir)
 
-	// Join keys are not required right now: any device can enroll without one,
-	// under the default tenant. Make that impossible to miss in the logs so it
-	// can't quietly reach production. Re-require keys by restoring the
-	// empty-token rejection in httpapi.handleJoin.
-	log.Warn("OPEN ENROLLMENT: join keys are NOT required; any device that can reach this server will be enrolled",
-		"default_tenant", cfg.DefaultTenant)
+	// Join keys are not required right now: any device can enroll without one.
+	// Make that impossible to miss in the logs so it can't quietly reach
+	// production. Re-require keys by restoring the empty-token rejection in
+	// httpapi.handleJoin.
+	log.Warn("OPEN ENROLLMENT: join keys are NOT required; any device that can reach this server will be enrolled")
 
 	httpServer := &http.Server{
 		Addr:         cfg.Addr,
@@ -288,16 +284,16 @@ func setupTLS(cfg config.Server, log *slog.Logger) (*tls.Config, *tlsca.CA, erro
 // keeping the wire package free of service/domain imports.
 type wireHandler struct{ fleet *service.Fleet }
 
-func (h wireHandler) Authenticate(apiKey string) (systemID, tenantID string, err error) {
+func (h wireHandler) Authenticate(apiKey string) (systemID string, err error) {
 	id, err := h.fleet.AuthenticateAgent(context.Background(), apiKey)
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
-	return id.SystemID, id.TenantID, nil
+	return id.SystemID, nil
 }
 
-func (h wireHandler) RecordHeartbeat(tenantID, systemID string, hb wire.Heartbeat) error {
-	return h.fleet.RecordHeartbeat(context.Background(), tenantID, &domain.Heartbeat{
+func (h wireHandler) RecordHeartbeat(systemID string, hb wire.Heartbeat) error {
+	return h.fleet.RecordHeartbeat(context.Background(), &domain.Heartbeat{
 		SystemID:     systemID,
 		AgentVersion: hb.AgentVersion,
 		Uptime:       hb.Uptime,

@@ -29,13 +29,13 @@ import (
 // keep the encoding stable and let the credential hashes — which the domain
 // types deliberately omit from JSON — be carried explicitly.
 type snapshot struct {
-	Systems    []*domain.System    `json:"systems,omitempty"`
-	JoinTokens []persistToken      `json:"join_tokens,omitempty"`
-	Identities []persistIdentity   `json:"identities,omitempty"`
-	Heartbeats []*domain.Heartbeat `json:"heartbeats,omitempty"`
-	Inventory  []*domain.Inventory `json:"inventory,omitempty"`
-	Jobs       []*domain.Job       `json:"jobs,omitempty"`
-	Tasks      []*domain.Task      `json:"tasks,omitempty"`
+	Systems     []*domain.System     `json:"systems,omitempty"`
+	JoinTokens  []persistToken       `json:"join_tokens,omitempty"`
+	Identities  []persistIdentity    `json:"identities,omitempty"`
+	Heartbeats  []*domain.Heartbeat  `json:"heartbeats,omitempty"`
+	Inventory   []*domain.Inventory  `json:"inventory,omitempty"`
+	Deployments []*domain.Deployment `json:"deployments,omitempty"`
+	Services    []*domain.Service    `json:"services,omitempty"`
 }
 
 // persistToken carries a JoinToken together with its Hash, which the domain
@@ -55,8 +55,8 @@ type persistIdentity struct {
 }
 
 // marshal serializes the whole store to deterministic JSON under a read lock.
-// The lock is held across the encode because ClaimReadyForSystem mutates task
-// records in place; a concurrent claim must not race the encoder. Entries are
+// The lock is held across the encode because agent status reports mutate service
+// records in place; a concurrent report must not race the encoder. Entries are
 // sorted so identical state always produces identical bytes — that is what lets
 // the snapshotter skip a disk write when nothing changed.
 func (c *core) marshal() ([]byte, error) {
@@ -67,9 +67,7 @@ func (c *core) marshal() ([]byte, error) {
 	for _, s := range c.systems {
 		snap.Systems = append(snap.Systems, s)
 	}
-	sort.Slice(snap.Systems, func(i, j int) bool {
-		return sysKey(snap.Systems[i].TenantID, snap.Systems[i].ID) < sysKey(snap.Systems[j].TenantID, snap.Systems[j].ID)
-	})
+	sort.Slice(snap.Systems, func(i, j int) bool { return snap.Systems[i].ID < snap.Systems[j].ID })
 	for hash, t := range c.joinTokens {
 		snap.JoinTokens = append(snap.JoinTokens, persistToken{Token: t, Hash: hash})
 	}
@@ -78,8 +76,7 @@ func (c *core) marshal() ([]byte, error) {
 		snap.Identities = append(snap.Identities, persistIdentity{Identity: id, APIKeyHash: id.APIKeyHash})
 	}
 	sort.Slice(snap.Identities, func(i, j int) bool {
-		return sysKey(snap.Identities[i].Identity.TenantID, snap.Identities[i].Identity.SystemID) <
-			sysKey(snap.Identities[j].Identity.TenantID, snap.Identities[j].Identity.SystemID)
+		return snap.Identities[i].Identity.SystemID < snap.Identities[j].Identity.SystemID
 	})
 	for _, hb := range c.heartbeats {
 		snap.Heartbeats = append(snap.Heartbeats, hb)
@@ -89,16 +86,14 @@ func (c *core) marshal() ([]byte, error) {
 		snap.Inventory = append(snap.Inventory, inv)
 	}
 	sort.Slice(snap.Inventory, func(i, j int) bool { return snap.Inventory[i].SystemID < snap.Inventory[j].SystemID })
-	for _, j := range c.jobs {
-		snap.Jobs = append(snap.Jobs, j)
+	for _, d := range c.deployments {
+		snap.Deployments = append(snap.Deployments, d)
 	}
-	sort.Slice(snap.Jobs, func(i, j int) bool {
-		return sysKey(snap.Jobs[i].TenantID, snap.Jobs[i].ID) < sysKey(snap.Jobs[j].TenantID, snap.Jobs[j].ID)
-	})
-	for _, t := range c.tasks {
-		snap.Tasks = append(snap.Tasks, t)
+	sort.Slice(snap.Deployments, func(i, j int) bool { return snap.Deployments[i].ID < snap.Deployments[j].ID })
+	for _, svc := range c.services {
+		snap.Services = append(snap.Services, svc)
 	}
-	sort.Slice(snap.Tasks, func(i, j int) bool { return snap.Tasks[i].ID < snap.Tasks[j].ID })
+	sort.Slice(snap.Services, func(i, j int) bool { return snap.Services[i].ID < snap.Services[j].ID })
 
 	return json.Marshal(snap)
 }
@@ -121,12 +116,12 @@ func (c *core) load(data []byte) error {
 	c.byAPIKey = make(map[string]string, len(snap.Identities))
 	c.heartbeats = make(map[string]*domain.Heartbeat, len(snap.Heartbeats))
 	c.inventory = make(map[string]*domain.Inventory, len(snap.Inventory))
-	c.jobs = make(map[string]*domain.Job, len(snap.Jobs))
-	c.tasks = make(map[string]*domain.Task, len(snap.Tasks))
+	c.deployments = make(map[string]*domain.Deployment, len(snap.Deployments))
+	c.services = make(map[string]*domain.Service, len(snap.Services))
 
 	for _, s := range snap.Systems {
 		if s != nil {
-			c.systems[sysKey(s.TenantID, s.ID)] = s
+			c.systems[s.ID] = s
 		}
 	}
 	for _, pt := range snap.JoinTokens {
@@ -141,9 +136,8 @@ func (c *core) load(data []byte) error {
 			continue
 		}
 		pi.Identity.APIKeyHash = pi.APIKeyHash
-		key := sysKey(pi.Identity.TenantID, pi.Identity.SystemID)
-		c.identities[key] = pi.Identity
-		c.byAPIKey[pi.APIKeyHash] = key
+		c.identities[pi.Identity.SystemID] = pi.Identity
+		c.byAPIKey[pi.APIKeyHash] = pi.Identity.SystemID
 	}
 	for _, hb := range snap.Heartbeats {
 		if hb != nil {
@@ -155,14 +149,17 @@ func (c *core) load(data []byte) error {
 			c.inventory[inv.SystemID] = inv
 		}
 	}
-	for _, j := range snap.Jobs {
-		if j != nil {
-			c.jobs[sysKey(j.TenantID, j.ID)] = j
+	for _, d := range snap.Deployments {
+		if d != nil {
+			c.deployments[d.ID] = d
 		}
 	}
-	for _, t := range snap.Tasks {
-		if t != nil {
-			c.tasks[t.ID] = t
+	for _, svc := range snap.Services {
+		if svc != nil {
+			// Reported runtime state does not survive the control plane's
+			// restart: the agent owns it and re-reports on its next status
+			// push. What must survive is the operator's intent (Desired).
+			c.services[svc.ID] = svc
 		}
 	}
 	return nil
@@ -170,16 +167,16 @@ func (c *core) load(data []byte) error {
 
 // counts is a small summary logged after a restore so the operator can see the
 // fleet came back.
-type counts struct{ Systems, Tokens, Jobs, Tasks int }
+type counts struct{ Systems, Tokens, Deployments, Services int }
 
 func (c *core) counts() counts {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return counts{
-		Systems: len(c.systems),
-		Tokens:  len(c.joinTokens),
-		Jobs:    len(c.jobs),
-		Tasks:   len(c.tasks),
+		Systems:     len(c.systems),
+		Tokens:      len(c.joinTokens),
+		Deployments: len(c.deployments),
+		Services:    len(c.services),
 	}
 }
 
@@ -232,7 +229,7 @@ func (s *Snapshotter) Load() error {
 	s.lastSum = sha256.Sum256(data)
 	n := s.db.core.counts()
 	s.log.Info("fleet state restored", "path", s.path,
-		"systems", n.Systems, "join_tokens", n.Tokens, "jobs", n.Jobs, "tasks", n.Tasks)
+		"systems", n.Systems, "join_tokens", n.Tokens, "deployments", n.Deployments, "services", n.Services)
 	return nil
 }
 

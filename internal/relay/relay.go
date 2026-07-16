@@ -88,7 +88,7 @@ func (rl *Relay) Handler() http.Handler {
 	// Cache the large, identical-across-agents downloads.
 	mux.HandleFunc("GET /agent/v1/modules/{name}", rl.cachedGet)
 	mux.HandleFunc("GET /manage/bin/{os}/{arch}", rl.cachedGet)
-	// Everything else (join, heartbeat, tasks, events/SSE, ...) is proxied.
+	// Everything else (join, heartbeat, services, events/SSE, ...) is proxied.
 	mux.Handle("/", rl.proxy)
 	return mux
 }

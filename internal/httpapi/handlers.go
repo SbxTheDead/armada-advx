@@ -25,7 +25,7 @@ func (s *Server) handleListSystems(w http.ResponseWriter, r *http.Request) {
 		Limit:       atoiDefault(q.Get("limit"), 100),
 		Offset:      atoiDefault(q.Get("offset"), 0),
 	}
-	systems, err := s.fleet.ListSystems(r.Context(), tenantFrom(r.Context()), filter)
+	systems, err := s.fleet.ListSystems(r.Context(), filter)
 	if err != nil {
 		writeDomainError(w, err)
 		return
@@ -37,7 +37,7 @@ func (s *Server) handleListSystems(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetSystem(w http.ResponseWriter, r *http.Request) {
-	sys, err := s.fleet.GetSystem(r.Context(), tenantFrom(r.Context()), r.PathValue("id"))
+	sys, err := s.fleet.GetSystem(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeDomainError(w, err)
 		return
@@ -46,7 +46,7 @@ func (s *Server) handleGetSystem(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetInventory(w http.ResponseWriter, r *http.Request) {
-	inv, err := s.fleet.GetInventory(r.Context(), tenantFrom(r.Context()), r.PathValue("id"))
+	inv, err := s.fleet.GetInventory(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeDomainError(w, err)
 		return
@@ -55,7 +55,7 @@ func (s *Server) handleGetInventory(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetMetrics(w http.ResponseWriter, r *http.Request) {
-	hb, err := s.fleet.LatestMetrics(r.Context(), tenantFrom(r.Context()), r.PathValue("id"))
+	hb, err := s.fleet.LatestMetrics(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeDomainError(w, err)
 		return
@@ -75,7 +75,7 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	// The agent can only report for the system it is bound to; ignore any
 	// client-supplied system_id and force the authenticated identity.
 	hb.SystemID = id.SystemID
-	if err := s.fleet.RecordHeartbeat(r.Context(), id.TenantID, &hb); err != nil {
+	if err := s.fleet.RecordHeartbeat(r.Context(), &hb); err != nil {
 		writeDomainError(w, err)
 		return
 	}
@@ -90,7 +90,7 @@ func (s *Server) handleInventory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	inv.SystemID = id.SystemID
-	if err := s.fleet.RecordInventory(r.Context(), id.TenantID, &inv); err != nil {
+	if err := s.fleet.RecordInventory(r.Context(), &inv); err != nil {
 		writeDomainError(w, err)
 		return
 	}

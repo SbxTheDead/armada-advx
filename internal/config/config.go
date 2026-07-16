@@ -24,7 +24,7 @@ type Server struct {
 	// StateFile enables durable snapshot persistence for the in-memory store.
 	// When set, the whole fleet state is served from RAM but flushed to this
 	// file on an interval and on shutdown, and reloaded on boot — so a restart
-	// or reboot keeps every device, join key, and job. Empty = ephemeral.
+	// or reboot keeps every device, join key, and deployment. Empty = ephemeral.
 	StateFile string
 
 	// SnapshotInterval bounds how much recent state a hard crash (power loss)
@@ -36,13 +36,8 @@ type Server struct {
 	AgentDistDir string
 
 	// ModuleDir is the directory of modules the control plane
-	// serves to agents for task execution.
+	// serves to agents to run as services.
 	ModuleDir string
-
-	// Task retry policy defaults.
-	TaskRetries     int
-	TaskBackoffBase time.Duration
-	TaskBackoffMax  time.Duration
 
 	// JoinWebhookURL, if set, receives a notification each time a device joins
 	// (operator-configured; e.g. a Slack/Discord/Teams incoming webhook).
@@ -75,18 +70,13 @@ type Server struct {
 	// certificate, since a new device does not have one yet.
 	TLSRequireClientCert bool
 
-	// NATSURL, if set, routes task-dispatch wakes through NATS instead of the
-	// in-process hub, so any control-plane node can wake an agent connected to
-	// any other node. Requires a binary built with -tags nats.
+	// NATSURL, if set, routes service-wake notifications through NATS instead of
+	// the in-process hub, so any control-plane node can wake an agent connected
+	// to any other node. Requires a binary built with -tags nats.
 	NATSURL string
 	// NATSSubjectPrefix namespaces this fleet's subjects on a shared NATS
 	// cluster (default "armada").
 	NATSSubjectPrefix string
-
-	// DefaultTenant is the tenant a keyless (open-enrollment) device lands in.
-	// Join keys are currently not required; a device that joins without one is
-	// enrolled here. Defaults to "default".
-	DefaultTenant string
 }
 
 // TLSEnabled reports whether the control plane should serve TLS.
@@ -106,9 +96,6 @@ func LoadServer() Server {
 		SnapshotInterval:  envDuration("ARMADA_SNAPSHOT_INTERVAL", 5*time.Second),
 		AgentDistDir:      env("ARMADA_AGENT_DIST_DIR", "bin/agents"),
 		ModuleDir:         env("ARMADA_MODULE_DIR", "modules/dist"),
-		TaskRetries:       envInt("ARMADA_TASK_RETRIES", 2),
-		TaskBackoffBase:   envDuration("ARMADA_TASK_BACKOFF_BASE", 15*time.Second),
-		TaskBackoffMax:    envDuration("ARMADA_TASK_BACKOFF_MAX", 10*time.Minute),
 		JoinWebhookURL:    os.Getenv("ARMADA_JOIN_WEBHOOK"),
 		WireAddr:          os.Getenv("ARMADA_WIRE_ADDR"),
 
@@ -124,7 +111,6 @@ func LoadServer() Server {
 
 		NATSURL:           os.Getenv("ARMADA_NATS_URL"),
 		NATSSubjectPrefix: env("ARMADA_NATS_SUBJECT_PREFIX", "armada"),
-		DefaultTenant:     env("ARMADA_DEFAULT_TENANT", "default"),
 	}
 }
 
@@ -154,13 +140,12 @@ type Agent struct {
 	JoinToken         string // reusable join key (zero-touch onboarding)
 	MachineID         string // override the auto-derived machine id (cloned images/containers)
 	FQDN              string
-	APIKey            string   // populated after enrollment
-	StatePath         string   // where the agent persists its identity
-	ModuleCacheDir    string   // where the agent caches downloaded modules
-	PythonInterpreter string   // override Python interpreter for .py modules
-	WireAddr          string   // if set, send heartbeats over the binary protocol
-	ProcTitleConfig   string   // path to a JSON mapping os/arch -> process name
-	ModulePubKeys     []string // trusted module-signing keys; when set, modules must be signed
+	APIKey            string // populated after enrollment
+	StatePath         string // where the agent persists its identity
+	ModuleCacheDir    string // where the agent caches downloaded modules
+	PythonInterpreter string // override Python interpreter for .py modules
+	WireAddr          string // if set, send heartbeats over the binary protocol
+	ProcTitleConfig   string // path to a JSON mapping os/arch -> process name
 
 	// --- Encrypted transport (TLS/mTLS) ---
 	//
@@ -177,7 +162,15 @@ type Agent struct {
 
 	HeartbeatInterval time.Duration
 	InventoryInterval time.Duration
-	TaskPollInterval  time.Duration
+	// ServicePollInterval is how often the agent re-reads its desired services.
+	// It is only a fallback: the SSE push wakes it the moment they change.
+	ServicePollInterval time.Duration
+
+	// RestartBackoffBase/Max bound the supervisor's exponential backoff between
+	// restarts of a module that keeps exiting, so a module that crashes on every
+	// start cannot spin the CPU.
+	RestartBackoffBase time.Duration
+	RestartBackoffMax  time.Duration
 }
 
 // LoadAgent reads agent config from the environment.
@@ -193,14 +186,16 @@ func LoadAgent() Agent {
 		PythonInterpreter: os.Getenv("ARMADA_PYTHON"),
 		WireAddr:          os.Getenv("ARMADA_WIRE_ADDR"),
 		ProcTitleConfig:   os.Getenv("ARMADA_PROCTITLE_CONFIG"),
-		ModulePubKeys:     splitNonEmpty(os.Getenv("ARMADA_MODULE_PUBKEYS")),
 		TLSCACert:         os.Getenv("ARMADA_TLS_CA_CERT"),
 		TLSClientCert:     os.Getenv("ARMADA_TLS_CLIENT_CERT"),
 		TLSClientKey:      os.Getenv("ARMADA_TLS_CLIENT_KEY"),
 		TLSInsecure:       envBool("ARMADA_TLS_INSECURE", false),
 		HeartbeatInterval: envDuration("ARMADA_HEARTBEAT_INTERVAL", 60*time.Second),
 		InventoryInterval: envDuration("ARMADA_INVENTORY_INTERVAL", 30*time.Minute),
-		TaskPollInterval:  envDuration("ARMADA_TASK_POLL_INTERVAL", 10*time.Second),
+
+		ServicePollInterval: envDuration("ARMADA_SERVICE_POLL_INTERVAL", 30*time.Second),
+		RestartBackoffBase:  envDuration("ARMADA_RESTART_BACKOFF_BASE", 5*time.Second),
+		RestartBackoffMax:   envDuration("ARMADA_RESTART_BACKOFF_MAX", 5*time.Minute),
 	}
 }
 

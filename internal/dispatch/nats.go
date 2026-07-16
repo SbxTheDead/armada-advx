@@ -18,7 +18,8 @@ import (
 // init registers the NATS broker with the build-tag-agnostic Connect path.
 func init() { newBroker = newNATSBroker }
 
-// natsBroker fans task wakes across control-plane nodes over a single subject.
+// natsBroker fans service wakes across control-plane nodes over a single
+// subject.
 //
 // Every node subscribes to the same subject and receives every wake, then hands
 // it to its local hub, which no-ops unless that agent is connected here. Fanning
@@ -31,7 +32,7 @@ type natsBroker struct {
 	subject string
 }
 
-func newNATSBroker(url, prefix string, deliver func(tenantID, systemID string), log *slog.Logger) (Broker, error) {
+func newNATSBroker(url, prefix string, deliver func(systemID string), log *slog.Logger) (Broker, error) {
 	nc, err := nats.Connect(url,
 		nats.Name("armada-server"),
 		// Never give up: a control plane that outlives a broker restart must
@@ -56,7 +57,7 @@ func newNATSBroker(url, prefix string, deliver func(tenantID, systemID string), 
 		return nil, fmt.Errorf("connect NATS at %s: %w", url, err)
 	}
 
-	b := &natsBroker{nc: nc, subject: prefix + ".tasks"}
+	b := &natsBroker{nc: nc, subject: prefix + ".services"}
 	b.sub, err = nc.Subscribe(b.subject, func(m *nats.Msg) {
 		var w wake
 		if err := json.Unmarshal(m.Data, &w); err != nil {
@@ -66,7 +67,7 @@ func newNATSBroker(url, prefix string, deliver func(tenantID, systemID string), 
 		if w.SystemID == "" {
 			return
 		}
-		deliver(w.TenantID, w.SystemID)
+		deliver(w.SystemID)
 	})
 	if err != nil {
 		nc.Close()
@@ -77,10 +78,10 @@ func newNATSBroker(url, prefix string, deliver func(tenantID, systemID string), 
 }
 
 // Publish sends the wake. It does not wait for a flush: nats.go's own flusher
-// pushes it out sub-millisecond, and blocking a job-creation request on a
-// broker round-trip would trade the latency this whole path exists to avoid.
-func (b *natsBroker) Publish(tenantID, systemID string) error {
-	data, err := json.Marshal(wake{TenantID: tenantID, SystemID: systemID})
+// pushes it out sub-millisecond, and blocking a deployment request on a broker
+// round-trip would trade the latency this whole path exists to avoid.
+func (b *natsBroker) Publish(systemID string) error {
+	data, err := json.Marshal(wake{SystemID: systemID})
 	if err != nil {
 		return err
 	}

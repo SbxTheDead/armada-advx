@@ -1,6 +1,6 @@
 // Package agent implements the management agent's control-plane client and run
-// loop. The agent's job is strictly observe-and-report plus running
-// administrator-approved tasks; it holds no persistence, stealth, or evasion
+// loop. The agent's job is strictly observe-and-report plus supervising
+// administrator-approved modules; it holds no persistence, stealth, or evasion
 // behaviour by design.
 package agent
 
@@ -120,22 +120,35 @@ func (c *Client) SendInventory(ctx context.Context, inv domain.Inventory) error 
 	return c.do(ctx, http.MethodPost, "/agent/v1/inventory", inv, true, nil)
 }
 
-// ClaimTasks polls for pending tasks assigned to this device (marking them
-// dispatched server-side).
-func (c *Client) ClaimTasks(ctx context.Context) ([]domain.Task, error) {
+// ListServices reads this device's desired services: what it must keep running
+// and what it must stop. It is a pure read — nothing is claimed — so it is safe
+// to call as often as a wake arrives.
+func (c *Client) ListServices(ctx context.Context) ([]domain.Service, error) {
 	var resp struct {
-		Tasks []domain.Task `json:"tasks"`
+		Services []domain.Service `json:"services"`
 	}
-	if err := c.do(ctx, http.MethodGet, "/agent/v1/tasks", nil, true, &resp); err != nil {
+	if err := c.do(ctx, http.MethodGet, "/agent/v1/services", nil, true, &resp); err != nil {
 		return nil, err
 	}
-	return resp.Tasks, nil
+	return resp.Services, nil
 }
 
-// CompleteTask reports the outcome of running a task.
-func (c *Client) CompleteTask(ctx context.Context, taskID string, exitCode int, output, errMsg string) error {
-	body := map[string]any{"exit_code": exitCode, "output": output, "error": errMsg}
-	return c.do(ctx, http.MethodPost, "/agent/v1/tasks/"+taskID+"/result", body, true, nil)
+// ReportServiceStatus reports this device's observation of one supervised
+// service: whether it is running, its pid, how often it has restarted, and the
+// tail of its output.
+func (c *Client) ReportServiceStatus(ctx context.Context, serviceID string, st agentStatus) error {
+	body := map[string]any{
+		"state":          st.State,
+		"pid":            st.PID,
+		"restarts":       st.Restarts,
+		"last_exit_code": st.LastExitCode,
+		"output":         st.Output,
+		"error":          st.Error,
+	}
+	if st.StartedAt != nil {
+		body["started_at"] = st.StartedAt
+	}
+	return c.do(ctx, http.MethodPost, "/agent/v1/services/"+serviceID+"/status", body, true, nil)
 }
 
 // OpenEventStream opens a long-lived SSE connection for push wakes. The caller
@@ -151,45 +164,34 @@ func (c *Client) OpenEventStream(ctx context.Context) (*http.Response, error) {
 	return c.stream.Do(req)
 }
 
-// Module is a fetched module: its bytes and an optional detached signature
-// (base64 Ed25519) the agent verifies before executing.
-type Module struct {
-	Bytes     []byte
-	Signature string
-}
-
 // FetchModule downloads a Python module by name.
-func (c *Client) FetchModule(ctx context.Context, name string) (Module, error) {
+func (c *Client) FetchModule(ctx context.Context, name string) ([]byte, error) {
 	return c.fetchModule(ctx, "/agent/v1/modules/"+name)
 }
 
 // FetchNativeBinary downloads the native module build matching the given
 // OS/arch (the caller passes its own runtime.GOOS/GOARCH).
-func (c *Client) FetchNativeBinary(ctx context.Context, name, goos, goarch string) (Module, error) {
+func (c *Client) FetchNativeBinary(ctx context.Context, name, goos, goarch string) ([]byte, error) {
 	q := url.Values{"os": {goos}, "arch": {goarch}}
 	return c.fetchModule(ctx, "/agent/v1/modules/"+name+"?"+q.Encode())
 }
 
-func (c *Client) fetchModule(ctx context.Context, path string) (Module, error) {
+func (c *Client) fetchModule(ctx context.Context, path string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
 	if err != nil {
-		return Module{}, fmt.Errorf("build request: %w", err)
+		return nil, fmt.Errorf("build request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+c.apiKey)
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return Module{}, fmt.Errorf("fetch module: %w", err)
+		return nil, fmt.Errorf("fetch module: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return Module{}, fmt.Errorf("fetch module: server returned %d: %s", resp.StatusCode, bytes.TrimSpace(msg))
+		return nil, fmt.Errorf("fetch module: server returned %d: %s", resp.StatusCode, bytes.TrimSpace(msg))
 	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return Module{}, err
-	}
-	return Module{Bytes: body, Signature: resp.Header.Get("X-Armada-Signature")}, nil
+	return io.ReadAll(resp.Body)
 }
 
 // do performs a JSON request, optionally authenticated, and decodes a JSON

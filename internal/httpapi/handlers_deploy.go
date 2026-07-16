@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/SbxTheDead/armada/internal/domain"
 	"github.com/SbxTheDead/armada/internal/service"
@@ -106,9 +107,9 @@ func (s *Server) nativeTargets(name string) []string {
 	return out
 }
 
-// --- Operator: jobs ---
+// --- Operator: deployments ---
 
-type createJobRequest struct {
+type createDeploymentRequest struct {
 	Module      string   `json:"module"`
 	Args        []string `json:"args,omitempty"`
 	Project     string   `json:"project,omitempty"`
@@ -119,19 +120,18 @@ type createJobRequest struct {
 	Tags        []string `json:"tags,omitempty"` // require all
 	Arch        string   `json:"arch,omitempty"`
 	OS          string   `json:"os,omitempty"`
-	Retries     *int     `json:"retries,omitempty"` // nil = fleet default
 }
 
-func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
-	var req createJobRequest
+func (s *Server) handleCreateDeployment(w http.ResponseWriter, r *http.Request) {
+	var req createDeploymentRequest
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	// Resolve the module to its runtime (and confirm it exists) before dispatch.
+	// Resolve the module to its runtime (and confirm it exists) before deploying.
 	runtime, ok := s.moduleRuntime(req.Module)
 	if !ok {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("unknown module %q; run 'armada modules' to list published modules", req.Module))
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("unknown module %q; GET /api/v1/modules lists published modules", req.Module))
 		return
 	}
 	filter := store.SystemFilter{
@@ -144,81 +144,86 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 		Arch:        req.Arch,
 		OS:          req.OS,
 	}
-	retries := -1 // fleet default
-	if req.Retries != nil {
-		retries = *req.Retries
-	}
-	job, err := s.fleet.RunModule(r.Context(), tenantFrom(r.Context()), req.Module, runtime, req.Args, filter, service.RunOptions{Retries: retries})
+	dep, err := s.fleet.Deploy(r.Context(), req.Module, runtime, req.Args, filter)
 	if err != nil {
 		writeDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, job)
+	writeJSON(w, http.StatusCreated, dep)
 }
 
-func (s *Server) handleCancelJob(w http.ResponseWriter, r *http.Request) {
-	job, err := s.fleet.CancelJob(r.Context(), tenantFrom(r.Context()), r.PathValue("id"))
+func (s *Server) handleRemoveDeployment(w http.ResponseWriter, r *http.Request) {
+	dep, err := s.fleet.RemoveDeployment(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, job)
+	writeJSON(w, http.StatusOK, dep)
 }
 
-func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
-	jobs, err := s.fleet.ListJobs(r.Context(), tenantFrom(r.Context()))
+func (s *Server) handleListDeployments(w http.ResponseWriter, r *http.Request) {
+	deps, err := s.fleet.ListDeployments(r.Context())
 	if err != nil {
 		writeDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"jobs": jobs, "count": len(jobs)})
+	writeJSON(w, http.StatusOK, map[string]any{"deployments": deps, "count": len(deps)})
 }
 
-func (s *Server) handleGetJob(w http.ResponseWriter, r *http.Request) {
-	job, tasks, err := s.fleet.JobStatus(r.Context(), tenantFrom(r.Context()), r.PathValue("id"))
+func (s *Server) handleGetDeployment(w http.ResponseWriter, r *http.Request) {
+	dep, svcs, err := s.fleet.DeploymentStatus(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"job":    job,
-		"status": domain.DeriveJobStatus(job, tasks),
-		"tasks":  tasks,
+		"deployment": dep,
+		"summary":    domain.SummarizeDeployment(svcs),
+		"services":   svcs,
 	})
 }
 
-// --- Agent: task poll + result ---
+// --- Agent: desired services + status reporting ---
 
-func (s *Server) handleClaimTasks(w http.ResponseWriter, r *http.Request) {
+// handleListServices is the agent's read of its desired state: what it must keep
+// running and what it must stop. It is a pure read — nothing is claimed.
+func (s *Server) handleListServices(w http.ResponseWriter, r *http.Request) {
 	id := agentFrom(r.Context())
-	tasks, err := s.fleet.ClaimTasks(r.Context(), id.TenantID, id.SystemID)
+	svcs, err := s.fleet.ServicesForAgent(r.Context(), id.SystemID)
 	if err != nil {
 		writeDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"tasks": tasks})
+	writeJSON(w, http.StatusOK, map[string]any{"services": svcs})
 }
 
-type taskResultRequest struct {
-	ExitCode int    `json:"exit_code"`
-	Output   string `json:"output,omitempty"`
-	Error    string `json:"error,omitempty"`
+type serviceStatusRequest struct {
+	State        domain.ServiceState `json:"state"`
+	PID          int                 `json:"pid,omitempty"`
+	Restarts     int                 `json:"restarts,omitempty"`
+	LastExitCode int                 `json:"last_exit_code,omitempty"`
+	Output       string              `json:"output,omitempty"`
+	Error        string              `json:"error,omitempty"`
+	StartedAt    *time.Time          `json:"started_at,omitempty"`
 }
 
-func (s *Server) handleTaskResult(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleServiceStatus(w http.ResponseWriter, r *http.Request) {
 	id := agentFrom(r.Context())
-	var req taskResultRequest
+	var req serviceStatusRequest
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	// Confirm the task belongs to this agent's system before accepting a result.
-	task, err := s.fleet.GetTaskForAgent(r.Context(), id.TenantID, id.SystemID, r.PathValue("id"))
+	err := s.fleet.ReportServiceStatus(r.Context(), id.SystemID, r.PathValue("id"), service.ServiceStatus{
+		State:        req.State,
+		PID:          req.PID,
+		Restarts:     req.Restarts,
+		LastExitCode: req.LastExitCode,
+		Output:       req.Output,
+		Error:        req.Error,
+		StartedAt:    req.StartedAt,
+	})
 	if err != nil {
-		writeDomainError(w, err)
-		return
-	}
-	if err := s.fleet.CompleteTask(r.Context(), id.TenantID, task.ID, req.ExitCode, req.Output, req.Error); err != nil {
 		writeDomainError(w, err)
 		return
 	}
@@ -278,11 +283,6 @@ func (s *Server) handleDownloadModule(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("X-Armada-Runtime", string(runtime))
-	// Attach a detached signature if one was published next to the artifact
-	// (<artifact>.sig, base64 Ed25519). Agents verify it before executing.
-	if sig, err := os.ReadFile(filepath.Join(s.moduleDir, relPath) + ".sig"); err == nil {
-		w.Header().Set("X-Armada-Signature", strings.TrimSpace(string(sig)))
-	}
 	http.ServeContent(w, r, filepath.Base(relPath), info.ModTime(), f)
 }
 

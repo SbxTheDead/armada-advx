@@ -17,9 +17,9 @@ import (
 type Handler interface {
 	// Authenticate resolves an agent's API key to its identity, or returns an
 	// error to reject the connection.
-	Authenticate(apiKey string) (systemID, tenantID string, err error)
+	Authenticate(apiKey string) (systemID string, err error)
 	// RecordHeartbeat ingests a heartbeat for an authenticated system.
-	RecordHeartbeat(tenantID, systemID string, hb Heartbeat) error
+	RecordHeartbeat(systemID string, hb Heartbeat) error
 }
 
 // Options tunes the wire server.
@@ -89,7 +89,7 @@ func handleConn(ctx context.Context, conn net.Conn, h Handler, log *slog.Logger,
 		_ = WriteFrame(conn, TypeError, EncodeError("bad hello"))
 		return
 	}
-	systemID, tenantID, err := h.Authenticate(hello.APIKey)
+	systemID, err := h.Authenticate(hello.APIKey)
 	if err != nil {
 		_ = WriteFrame(conn, TypeHelloAck, HelloAck{OK: false, Message: "unauthorized"}.Encode())
 		return
@@ -130,7 +130,7 @@ func handleConn(ctx context.Context, conn net.Conn, h Handler, log *slog.Logger,
 				continue
 			}
 			status := uint8(1) // accepted
-			if err := h.RecordHeartbeat(tenantID, systemID, hb); err != nil {
+			if err := h.RecordHeartbeat(systemID, hb); err != nil {
 				status = 0
 			}
 			_ = WriteFrame(conn, TypeAck, []byte{status})

@@ -98,38 +98,39 @@ func Run(ctx context.Context, cfg config.Agent, log *slog.Logger, version string
 		}
 	}
 
-	rs := runners{py: pyrun.New(cfg.PythonInterpreter), native: nativerun.New(), signKeys: cfg.ModulePubKeys}
-	if len(rs.signKeys) > 0 {
-		log.Info("module signing enforced", "trusted_keys", len(rs.signKeys))
-	}
+	rs := runners{py: pyrun.New(cfg.PythonInterpreter), native: nativerun.New()}
+	sup := newSupervisor(client, rs, cfg.RestartBackoffBase, cfg.RestartBackoffMax, log)
+	// The modules are this agent's children: stop them on the way out rather
+	// than orphaning them to the init system.
+	defer sup.stopAll()
 
 	hbTicker := time.NewTicker(cfg.HeartbeatInterval)
 	defer hbTicker.Stop()
 	invTicker := time.NewTicker(cfg.InventoryInterval)
 	defer invTicker.Stop()
-	taskTicker := time.NewTicker(cfg.TaskPollInterval)
-	defer taskTicker.Stop()
+	syncTicker := time.NewTicker(cfg.ServicePollInterval)
+	defer syncTicker.Stop()
 
 	// Fire one heartbeat right away so the system flips healthy without waiting
-	// a full interval, and check for any queued tasks immediately.
+	// a full interval, and reconcile desired services immediately.
 	beater.send(ctx, log)
-	pollAndRunTasks(ctx, client, rs, log)
+	sup.sync(ctx)
 
-	// Push: hold an SSE connection and run tasks the instant they're dispatched.
-	// The task ticker below remains a fallback if push is unavailable.
-	go streamEvents(ctx, client, rs, log)
+	// Push: hold an SSE connection and reconcile the instant desired state
+	// changes. The ticker below remains a fallback if push is unavailable.
+	go streamEvents(ctx, client, sup, log)
 
 	for {
 		select {
 		case <-ctx.Done():
-			log.Info("agent shutting down")
+			log.Info("agent shutting down; stopping supervised services")
 			return nil
 		case <-hbTicker.C:
 			beater.send(ctx, log)
 		case <-invTicker.C:
 			sendInventory(ctx, client, st.SystemID, log)
-		case <-taskTicker.C:
-			pollAndRunTasks(ctx, client, rs, log)
+		case <-syncTicker.C:
+			sup.sync(ctx)
 		}
 	}
 }

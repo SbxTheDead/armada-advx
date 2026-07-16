@@ -19,20 +19,19 @@ type Lifecycle string
 const (
 	LifecyclePending    Lifecycle = "pending"    // enrollment token issued, agent not yet enrolled
 	LifecycleEnrolled   Lifecycle = "enrolled"   // agent has a live identity
-	LifecycleQuarantine Lifecycle = "quarantine" // administratively isolated; jobs are refused
+	LifecycleQuarantine Lifecycle = "quarantine" // administratively isolated; deployments are refused
 	LifecycleRetired    Lifecycle = "retired"    // decommissioned, kept for audit history
 )
 
 // System is the central aggregate: a single machine (physical, VM, container
 // host, SBC, or network appliance) that the platform is authorized to manage.
 //
-// A System is always scoped to a TenantID for multi-tenant isolation. Grouping
+// The platform manages one fleet: there is no tenant scoping. Grouping
 // dimensions (Project, Region, Environment, Provider, Tags, Labels) are plain
 // attributes so that the same machine can be sliced along many axes without a
 // rigid hierarchy.
 type System struct {
-	ID       string `json:"id"`
-	TenantID string `json:"tenant_id"`
+	ID string `json:"id"`
 
 	Name string `json:"name"`
 	FQDN string `json:"fqdn"`

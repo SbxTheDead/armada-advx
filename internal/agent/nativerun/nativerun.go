@@ -1,7 +1,8 @@
-// Package nativerun executes a natively-compiled module binary on the device.
+// Package nativerun starts a natively-compiled module binary on the device.
 // The control plane serves the build matching the device's OS/CPU (the agent
 // requests its own GOOS/GOARCH); this package writes it to a temp file, marks it
-// executable, runs it, and captures its output.
+// executable, and launches it as a long-lived process for the supervisor to
+// keep alive.
 //
 // Native modules run with the agent's full privileges and no sandbox — they are
 // the fastest, most capable runtime and the primary path for C modules. (The
@@ -9,60 +10,42 @@
 package nativerun
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
-	"time"
 
 	"github.com/SbxTheDead/armada/internal/agent/ephemeral"
+	"github.com/SbxTheDead/armada/internal/agent/proc"
 )
 
-// Result mirrors the other runners so the task loop can treat runtimes alike.
-type Result struct {
-	ExitCode int
-	Output   string
-}
+// Runner starts native module binaries.
+type Runner struct{}
 
-// Runner executes native module binaries.
-type Runner struct {
-	Timeout time.Duration
-}
+// New returns a Runner.
+func New() *Runner { return &Runner{} }
 
-// New returns a Runner with a default timeout.
-func New() *Runner { return &Runner{Timeout: 5 * time.Minute} }
-
-// Run writes bin to an ephemeral (RAM-backed where possible) executable and runs
-// it with args, capturing combined output. If the RAM-backed location can't
-// execute (e.g. a noexec tmpfs), it falls back once to the OS temp dir.
-func (rn *Runner) Run(ctx context.Context, bin []byte, args []string) (Result, error) {
-	timeout := rn.Timeout
-	if timeout <= 0 {
-		timeout = 5 * time.Minute
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	res, err := rn.runIn(ctx, ephemeral.Dir(), bin, args)
+// Start writes bin to an ephemeral (RAM-backed where possible) executable and
+// launches it with args. If the RAM-backed location can't execute (e.g. a noexec
+// tmpfs), it falls back once to the OS temp dir. The returned process runs until
+// it exits or is stopped; the on-disk artifact is removed when it does.
+func (rn *Runner) Start(bin []byte, args []string) (*proc.Process, error) {
+	p, err := rn.startIn(ephemeral.Dir(), bin, args)
 	// A RAM-backed dir mounted noexec fails to exec; retry from the default
 	// temp dir once before giving up.
 	if err != nil && ephemeral.Dir() != "" && isExecDenied(err) {
-		return rn.runIn(ctx, "", bin, args)
+		return rn.startIn("", bin, args)
 	}
-	return res, err
+	return p, err
 }
 
-func (rn *Runner) runIn(ctx context.Context, baseDir string, bin []byte, args []string) (Result, error) {
+func (rn *Runner) startIn(baseDir string, bin []byte, args []string) (*proc.Process, error) {
 	dir, err := os.MkdirTemp(baseDir, "armada-native-*")
 	if err != nil {
-		return Result{}, fmt.Errorf("temp dir: %w", err)
+		return nil, fmt.Errorf("temp dir: %w", err)
 	}
-	defer os.RemoveAll(dir)
-
 	name := "module"
 	if runtime.GOOS == "windows" {
 		name += ".exe"
@@ -70,18 +53,10 @@ func (rn *Runner) runIn(ctx context.Context, baseDir string, bin []byte, args []
 	path := filepath.Join(dir, name)
 	// 0755: the file must be executable by the agent's user.
 	if err := os.WriteFile(path, bin, 0o755); err != nil {
-		return Result{}, fmt.Errorf("write binary: %w", err)
+		os.RemoveAll(dir)
+		return nil, fmt.Errorf("write binary: %w", err)
 	}
-
-	cmd := exec.CommandContext(ctx, path, args...)
-	out, err := cmd.CombinedOutput()
-	code := 0
-	if ee, ok := err.(*exec.ExitError); ok {
-		code = ee.ExitCode()
-	} else if err != nil {
-		return Result{Output: string(out)}, fmt.Errorf("run native module: %w", err)
-	}
-	return Result{ExitCode: code, Output: string(out)}, nil
+	return proc.Start(path, args, func() { os.RemoveAll(dir) })
 }
 
 // isExecDenied reports whether an error looks like the filesystem refused to

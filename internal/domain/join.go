@@ -13,11 +13,10 @@ const (
 	ApprovalManual ApprovalPolicy = "manual"
 )
 
-// JoinToken is a reusable, tenant-scoped bootstrap key. Unlike EnrollmentToken
-// (single-use, one device), a JoinToken can bind many devices over its whole
-// life, which is what enables zero-touch fleet onboarding: bake one key into a
-// cloud-init snippet or IoT image and every device that runs the installer
-// self-registers.
+// JoinToken is a reusable bootstrap key. A JoinToken can bind many devices over
+// its whole life, which is what enables zero-touch fleet onboarding: bake one
+// key into a cloud-init snippet or IoT image and every device that runs the
+// installer self-registers.
 //
 // Security:
 //   - Only a hash of the key is stored; the plaintext is shown once at creation.
@@ -28,10 +27,9 @@ const (
 // Devices that join with a key inherit its grouping presets, so a key can mean
 // "everything installed with this belongs to project X, region eu, tagged iot".
 type JoinToken struct {
-	ID       string `json:"id"`
-	TenantID string `json:"tenant_id"`
-	Name     string `json:"name,omitempty"`
-	Hash     string `json:"-"` // never serialized
+	ID   string `json:"id"`
+	Name string `json:"name,omitempty"`
+	Hash string `json:"-"` // never serialized
 
 	// Grouping presets applied to every device that joins with this key.
 	Project     string   `json:"project,omitempty"`

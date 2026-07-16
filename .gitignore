@@ -18,8 +18,6 @@ armada-agent.json
 *.key
 *.crt
 *.pem
-# Detached module signatures are build output, not source.
-*.sig
 
 # Env files
 .env

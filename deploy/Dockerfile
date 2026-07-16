@@ -4,8 +4,9 @@
 FROM golang:1.26-alpine AS build
 WORKDIR /src
 
-# Cache modules first (no external deps today, but keeps builds fast if added).
-COPY go.mod ./
+# Cache modules first (the default build pulls no external deps, but this keeps
+# builds fast for the optional -tags nats path).
+COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
@@ -13,9 +14,7 @@ COPY . .
 ARG VERSION=dev
 ENV CGO_ENABLED=0
 RUN go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" \
-      -o /out/armada-server ./cmd/armada-server \
- && go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" \
-      -o /out/armada ./cmd/armada
+      -o /out/armada-server ./cmd/armada-server
 
 # Cross-compile the management agent for every served target so the running
 # control plane can hand devices the right binary via /manage.
@@ -32,7 +31,6 @@ FROM alpine:3.20
 RUN apk add --no-cache ca-certificates \
  && adduser -D -u 10001 armada
 COPY --from=build /out/armada-server /usr/local/bin/armada-server
-COPY --from=build /out/armada /usr/local/bin/armada
 COPY --from=build /out/agents /app/agents
 ENV ARMADA_AGENT_DIST_DIR=/app/agents
 USER armada

@@ -9,18 +9,18 @@ import (
 	"time"
 )
 
-// streamEvents holds a long-lived SSE connection to the control plane and runs
-// tasks the instant a "wake" arrives — turning the poll loop into a fallback.
-// It reconnects with backoff if the connection drops. Push is best-effort: if
-// the server doesn't support it (501) or the network is flaky, the periodic
-// poll still delivers work.
-func streamEvents(ctx context.Context, client *Client, rs runners, log *slog.Logger) {
+// streamEvents holds a long-lived SSE connection to the control plane and
+// reconciles the instant a "wake" arrives — turning the poll loop into a
+// fallback. It reconnects with backoff if the connection drops. Push is
+// best-effort: if the server doesn't support it (501) or the network is flaky,
+// the periodic poll still picks up the change.
+func streamEvents(ctx context.Context, client *Client, sup *supervisor, log *slog.Logger) {
 	backoff := time.Second
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		if err := connectAndStream(ctx, client, rs, log); err != nil && ctx.Err() == nil {
+		if err := connectAndStream(ctx, client, sup, log); err != nil && ctx.Err() == nil {
 			log.Debug("event stream disconnected; will retry", "err", err, "in", backoff)
 		}
 		select {
@@ -34,7 +34,7 @@ func streamEvents(ctx context.Context, client *Client, rs runners, log *slog.Log
 	}
 }
 
-func connectAndStream(ctx context.Context, client *Client, rs runners, log *slog.Logger) error {
+func connectAndStream(ctx context.Context, client *Client, sup *supervisor, log *slog.Logger) error {
 	resp, err := client.OpenEventStream(ctx)
 	if err != nil {
 		return err
@@ -47,9 +47,9 @@ func connectAndStream(ctx context.Context, client *Client, rs runners, log *slog
 
 	sc := bufio.NewScanner(resp.Body)
 	for sc.Scan() {
-		// A "wake" event means: claim and run your tasks now.
+		// A "wake" event means: your desired services changed, reconcile now.
 		if sc.Text() == "event: wake" {
-			pollAndRunTasks(ctx, client, rs, log)
+			sup.sync(ctx)
 		}
 		if ctx.Err() != nil {
 			return nil

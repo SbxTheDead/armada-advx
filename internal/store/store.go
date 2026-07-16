@@ -6,7 +6,6 @@ package store
 
 import (
 	"context"
-	"time"
 
 	"github.com/SbxTheDead/armada/internal/domain"
 )
@@ -14,17 +13,17 @@ import (
 // SystemStore persists System aggregates.
 type SystemStore interface {
 	Create(ctx context.Context, s *domain.System) error
-	Get(ctx context.Context, tenantID, id string) (*domain.System, error)
-	GetByFQDN(ctx context.Context, tenantID, fqdn string) (*domain.System, error)
+	Get(ctx context.Context, id string) (*domain.System, error)
+	GetByFQDN(ctx context.Context, fqdn string) (*domain.System, error)
 	// GetByMachineID resolves a system by its stable machine identifier, used to
 	// deduplicate zero-touch joins. Returns ErrNotFound if none matches.
-	GetByMachineID(ctx context.Context, tenantID, machineID string) (*domain.System, error)
-	List(ctx context.Context, tenantID string, f SystemFilter) ([]*domain.System, error)
+	GetByMachineID(ctx context.Context, machineID string) (*domain.System, error)
+	List(ctx context.Context, f SystemFilter) ([]*domain.System, error)
 	Update(ctx context.Context, s *domain.System) error
 }
 
 // SystemFilter narrows a List query. Zero-value fields are ignored, so the
-// empty filter returns every system in the tenant. Multiple dimensions combine
+// empty filter returns every system in the fleet. Multiple dimensions combine
 // with AND; Tags requires every listed tag to be present (AND).
 type SystemFilter struct {
 	Project     string
@@ -45,36 +44,40 @@ type SystemFilter struct {
 type JoinTokenStore interface {
 	Create(ctx context.Context, t *domain.JoinToken) error
 	GetByHash(ctx context.Context, hash string) (*domain.JoinToken, error)
-	GetByID(ctx context.Context, tenantID, id string) (*domain.JoinToken, error)
-	List(ctx context.Context, tenantID string) ([]*domain.JoinToken, error)
+	GetByID(ctx context.Context, id string) (*domain.JoinToken, error)
+	List(ctx context.Context) ([]*domain.JoinToken, error)
 	Update(ctx context.Context, t *domain.JoinToken) error
 }
 
 // IdentityStore persists per-system agent credentials.
 type IdentityStore interface {
 	Create(ctx context.Context, id *domain.AgentIdentity) error
-	GetBySystem(ctx context.Context, tenantID, systemID string) (*domain.AgentIdentity, error)
+	GetBySystem(ctx context.Context, systemID string) (*domain.AgentIdentity, error)
 	// GetByAPIKeyHash resolves an authenticating agent from its presented key.
 	GetByAPIKeyHash(ctx context.Context, hash string) (*domain.AgentIdentity, error)
 }
 
-// WorkStore persists jobs and their fanned-out tasks. ClaimPendingForSystem is
-// the agent's poll: it atomically flips a system's pending tasks to dispatched
-// and returns them, so a task is handed out exactly once.
-type WorkStore interface {
-	CreateJob(ctx context.Context, j *domain.Job) error
-	GetJob(ctx context.Context, tenantID, id string) (*domain.Job, error)
-	ListJobs(ctx context.Context, tenantID string) ([]*domain.Job, error)
+// DeployStore persists deployments and the per-device services they fan out
+// into.
+//
+// Unlike a task queue there is nothing to claim: a service is desired state, not
+// a work item handed out once. ListForSystem is a pure read that tells an agent
+// what it should be running; the agent reports back what it observes via
+// UpdateService.
+type DeployStore interface {
+	CreateDeployment(ctx context.Context, d *domain.Deployment) error
+	GetDeployment(ctx context.Context, id string) (*domain.Deployment, error)
+	ListDeployments(ctx context.Context) ([]*domain.Deployment, error)
+	UpdateDeployment(ctx context.Context, d *domain.Deployment) error
 
-	CreateTask(ctx context.Context, t *domain.Task) error
-	GetTask(ctx context.Context, tenantID, id string) (*domain.Task, error)
-	ListTasksByJob(ctx context.Context, tenantID, jobID string) ([]*domain.Task, error)
-	// ClaimReadyForSystem atomically transitions a system's claimable tasks
-	// (scheduled, or deferred past their backoff at time now) to in_progress —
-	// incrementing the attempt count and stamping StartedAt — and returns them.
-	ClaimReadyForSystem(ctx context.Context, tenantID, systemID string, now time.Time) ([]*domain.Task, error)
-	UpdateTask(ctx context.Context, t *domain.Task) error
-	UpdateJob(ctx context.Context, j *domain.Job) error
+	CreateService(ctx context.Context, s *domain.Service) error
+	GetService(ctx context.Context, id string) (*domain.Service, error)
+	ListServicesByDeployment(ctx context.Context, deploymentID string) ([]*domain.Service, error)
+	// ListForSystem returns every service assigned to a device that the agent
+	// still needs to know about: those it must keep running (Desired) and those
+	// it must stop (recently un-desired but not yet reported stopped).
+	ListForSystem(ctx context.Context, systemID string) ([]*domain.Service, error)
+	UpdateService(ctx context.Context, s *domain.Service) error
 }
 
 // TelemetryStore persists the append-only heartbeat and inventory streams.

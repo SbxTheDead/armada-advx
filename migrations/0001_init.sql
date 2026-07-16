@@ -1,10 +1,11 @@
 -- 0001_init.sql — initial schema for the Armada control plane.
 --
 -- Design notes:
---   * Every tenant-scoped table carries tenant_id and is indexed on it for
---     multi-tenant isolation and cheap per-tenant queries.
---   * Secrets (enrollment tokens, agent API keys) are stored only as SHA-256
---     hashes; plaintext is shown to the operator/agent exactly once.
+--   * The platform manages a single fleet: there is no tenant scoping. Grouping
+--     is done with plain attributes (project/region/environment/provider/tags)
+--     so a machine can be sliced along many axes without a rigid hierarchy.
+--   * Secrets (join keys, agent API keys) are stored only as SHA-256 hashes;
+--     plaintext is shown to the operator/agent exactly once.
 --   * Telemetry (heartbeats) is append-only and time-partitioned in production;
 --     this initial migration keeps a simple table plus a "latest" materialized
 --     view pattern via a covering index.
@@ -13,17 +14,10 @@
 
 BEGIN;
 
-CREATE TABLE tenants (
-    id          TEXT PRIMARY KEY,
-    name        TEXT NOT NULL,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
 CREATE TABLE systems (
     id            TEXT PRIMARY KEY,
-    tenant_id     TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
     name          TEXT NOT NULL,
-    fqdn          TEXT NOT NULL,
+    fqdn          TEXT NOT NULL UNIQUE,
     project       TEXT NOT NULL DEFAULT '',
     region        TEXT NOT NULL DEFAULT '',
     environment   TEXT NOT NULL DEFAULT '',
@@ -37,19 +31,16 @@ CREATE TABLE systems (
     health        TEXT NOT NULL DEFAULT 'unknown',
     last_check_in TIMESTAMPTZ,
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
-    CONSTRAINT systems_fqdn_unique_per_tenant UNIQUE (tenant_id, fqdn)
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-CREATE INDEX idx_systems_tenant        ON systems (tenant_id);
-CREATE INDEX idx_systems_tenant_region ON systems (tenant_id, region);
-CREATE INDEX idx_systems_tenant_health ON systems (tenant_id, health);
-CREATE INDEX idx_systems_tags          ON systems USING GIN (tags);
-CREATE INDEX idx_systems_labels        ON systems USING GIN (labels);
+CREATE INDEX idx_systems_region ON systems (region);
+CREATE INDEX idx_systems_health ON systems (health);
+CREATE INDEX idx_systems_tags   ON systems USING GIN (tags);
+CREATE INDEX idx_systems_labels ON systems USING GIN (labels);
 
 CREATE TABLE agent_identities (
     system_id    TEXT PRIMARY KEY REFERENCES systems(id) ON DELETE CASCADE,
-    tenant_id    TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
     api_key_hash TEXT NOT NULL UNIQUE,     -- sha256 hex of the bearer key
     created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );

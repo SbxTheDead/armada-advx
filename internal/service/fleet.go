@@ -23,29 +23,25 @@ type Clock func() time.Time
 
 type IDGen func() string
 
-// Fleet is the primary use-case service: register systems, enroll agents,
+// Fleet is the primary use-case service: onboard devices, declare deployments,
 // ingest telemetry, and answer queries about fleet state.
 type Fleet struct {
 	systems    store.SystemStore
 	joinTokens store.JoinTokenStore
 	identities store.IdentityStore
 	telemetry  store.TelemetryStore
-	work       store.WorkStore
+	deploys    store.DeployStore
 
 	now Clock
 	id  IDGen
 
-	// notifier pushes "task available" wakes to agents (default: no-op).
+	// notifier pushes "your desired services changed" wakes to agents
+	// (default: no-op).
 	notifier Notifier
 
 	// heartbeatInterval is the agents' expected beacon period, used to derive
 	// health. Configurable so different fleets can tune liveness sensitivity.
 	heartbeatInterval time.Duration
-
-	// Task retry policy.
-	maxRetries  int           // default extra attempts after the first
-	backoffBase time.Duration // first retry delay
-	backoffMax  time.Duration // cap on the exponential backoff
 }
 
 // Options configures a Fleet. Zero values fall back to safe defaults.
@@ -54,26 +50,20 @@ type Options struct {
 	IDGen             IDGen
 	Notifier          Notifier
 	HeartbeatInterval time.Duration
-	MaxRetries        int
-	BackoffBase       time.Duration
-	BackoffMax        time.Duration
 }
 
 // NewFleet wires the service to its persistence ports.
-func NewFleet(systems store.SystemStore, joinTokens store.JoinTokenStore, identities store.IdentityStore, telemetry store.TelemetryStore, work store.WorkStore, opts Options) *Fleet {
+func NewFleet(systems store.SystemStore, joinTokens store.JoinTokenStore, identities store.IdentityStore, telemetry store.TelemetryStore, deploys store.DeployStore, opts Options) *Fleet {
 	f := &Fleet{
 		systems:           systems,
 		joinTokens:        joinTokens,
 		identities:        identities,
 		telemetry:         telemetry,
-		work:              work,
+		deploys:           deploys,
 		now:               opts.Now,
 		id:                opts.IDGen,
 		notifier:          opts.Notifier,
 		heartbeatInterval: opts.HeartbeatInterval,
-		maxRetries:        opts.MaxRetries,
-		backoffBase:       opts.BackoffBase,
-		backoffMax:        opts.BackoffMax,
 	}
 	if f.now == nil {
 		f.now = time.Now
@@ -84,12 +74,6 @@ func NewFleet(systems store.SystemStore, joinTokens store.JoinTokenStore, identi
 	if f.heartbeatInterval <= 0 {
 		f.heartbeatInterval = 60 * time.Second
 	}
-	if f.backoffBase <= 0 {
-		f.backoffBase = 15 * time.Second
-	}
-	if f.backoffMax <= 0 {
-		f.backoffMax = 10 * time.Minute
-	}
 	if f.notifier == nil {
 		f.notifier = nopNotifier{}
 	}
@@ -97,8 +81,8 @@ func NewFleet(systems store.SystemStore, joinTokens store.JoinTokenStore, identi
 }
 
 // GetSystem returns a single system with its live health recomputed.
-func (f *Fleet) GetSystem(ctx context.Context, tenantID, id string) (*domain.System, error) {
-	sys, err := f.systems.Get(ctx, tenantID, id)
+func (f *Fleet) GetSystem(ctx context.Context, id string) (*domain.System, error) {
+	sys, err := f.systems.Get(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -107,8 +91,8 @@ func (f *Fleet) GetSystem(ctx context.Context, tenantID, id string) (*domain.Sys
 }
 
 // ListSystems returns systems matching the filter with health recomputed.
-func (f *Fleet) ListSystems(ctx context.Context, tenantID string, filter store.SystemFilter) ([]*domain.System, error) {
-	sys, err := f.systems.List(ctx, tenantID, filter)
+func (f *Fleet) ListSystems(ctx context.Context, filter store.SystemFilter) ([]*domain.System, error) {
+	sys, err := f.systems.List(ctx, filter)
 	if err != nil {
 		return nil, err
 	}
@@ -141,7 +125,6 @@ type JoinResult struct {
 // zero TTL means the key never expires — the "generate once, works forever"
 // default.
 type NewJoinTokenInput struct {
-	TenantID    string
 	Name        string
 	Project     string
 	Region      string
@@ -155,9 +138,6 @@ type NewJoinTokenInput struct {
 
 // CreateJoinToken mints a reusable join key, returning the plaintext once.
 func (f *Fleet) CreateJoinToken(ctx context.Context, in NewJoinTokenInput) (plaintext string, tok *domain.JoinToken, err error) {
-	if in.TenantID == "" {
-		return "", nil, fmt.Errorf("%w: tenant_id is required", domain.ErrValidation)
-	}
 	approval := in.Approval
 	if approval == "" {
 		approval = domain.ApprovalAuto
@@ -172,7 +152,6 @@ func (f *Fleet) CreateJoinToken(ctx context.Context, in NewJoinTokenInput) (plai
 	now := f.now().UTC()
 	tok = &domain.JoinToken{
 		ID:          f.id(),
-		TenantID:    in.TenantID,
 		Name:        in.Name,
 		Hash:        hashSecret(secret),
 		Project:     in.Project,
@@ -194,14 +173,14 @@ func (f *Fleet) CreateJoinToken(ctx context.Context, in NewJoinTokenInput) (plai
 	return secret, tok, nil
 }
 
-// ListJoinTokens returns a tenant's join keys (without plaintext).
-func (f *Fleet) ListJoinTokens(ctx context.Context, tenantID string) ([]*domain.JoinToken, error) {
-	return f.joinTokens.List(ctx, tenantID)
+// ListJoinTokens returns the fleet's join keys (without plaintext).
+func (f *Fleet) ListJoinTokens(ctx context.Context) ([]*domain.JoinToken, error) {
+	return f.joinTokens.List(ctx)
 }
 
 // RevokeJoinToken permanently disables a join key.
-func (f *Fleet) RevokeJoinToken(ctx context.Context, tenantID, id string) error {
-	tok, err := f.joinTokens.GetByID(ctx, tenantID, id)
+func (f *Fleet) RevokeJoinToken(ctx context.Context, id string) error {
+	tok, err := f.joinTokens.GetByID(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -244,17 +223,12 @@ func (f *Fleet) JoinWithToken(ctx context.Context, joinKey string, facts domain.
 	return res, nil
 }
 
-// JoinOpen enrols a device with no join key. It exists only for the dev-mode
-// open-enrollment path (ARMADA_DEV_OPEN_ENROLLMENT); the HTTP layer gates it and
-// it is never reachable in a default/production build. Devices land in tenant
-// under auto-approval, deduped by machine id exactly like a keyed join.
-func (f *Fleet) JoinOpen(ctx context.Context, tenant string, facts domain.DeviceFacts) (*JoinResult, error) {
-	if tenant == "" {
-		return nil, fmt.Errorf("%w: open enrollment requires a default tenant", domain.ErrValidation)
-	}
-	// A synthetic, unpersisted token carrying just the tenant and auto-approval,
-	// so open enrollment shares the exact dedupe + credential path as a keyed join.
-	tok := &domain.JoinToken{TenantID: tenant, Approval: domain.ApprovalAuto}
+// JoinOpen enrols a device with no join key, under auto-approval and deduped by
+// machine id exactly like a keyed join.
+func (f *Fleet) JoinOpen(ctx context.Context, facts domain.DeviceFacts) (*JoinResult, error) {
+	// A synthetic, unpersisted token carrying just auto-approval, so open
+	// enrollment shares the exact dedupe + credential path as a keyed join.
+	tok := &domain.JoinToken{Approval: domain.ApprovalAuto}
 	return f.enrollDevice(ctx, tok, facts, f.now().UTC())
 }
 
@@ -264,7 +238,7 @@ func (f *Fleet) JoinOpen(ctx context.Context, tenant string, facts domain.Device
 // specific to keyed joins.
 func (f *Fleet) enrollDevice(ctx context.Context, tok *domain.JoinToken, facts domain.DeviceFacts, now time.Time) (*JoinResult, error) {
 	// Find an existing system for this machine (dedupe), else create one.
-	sys, err := f.findDeviceSystem(ctx, tok.TenantID, facts)
+	sys, err := f.findDeviceSystem(ctx, facts)
 	switch {
 	case err == nil:
 		if sys.Lifecycle == domain.LifecycleRetired || sys.Lifecycle == domain.LifecycleQuarantine {
@@ -290,7 +264,6 @@ func (f *Fleet) enrollDevice(ctx context.Context, tok *domain.JoinToken, facts d
 	}
 	if err := f.identities.Create(ctx, &domain.AgentIdentity{
 		SystemID:   sys.ID,
-		TenantID:   sys.TenantID,
 		APIKeyHash: hashSecret(apiKey),
 		CreatedAt:  now,
 	}); err != nil {
@@ -301,14 +274,14 @@ func (f *Fleet) enrollDevice(ctx context.Context, tok *domain.JoinToken, facts d
 
 // findDeviceSystem resolves a joining device to an existing system, preferring
 // the stable machine id and falling back to FQDN.
-func (f *Fleet) findDeviceSystem(ctx context.Context, tenantID string, facts domain.DeviceFacts) (*domain.System, error) {
+func (f *Fleet) findDeviceSystem(ctx context.Context, facts domain.DeviceFacts) (*domain.System, error) {
 	if facts.MachineID != "" {
-		if sys, err := f.systems.GetByMachineID(ctx, tenantID, facts.MachineID); err == nil {
+		if sys, err := f.systems.GetByMachineID(ctx, facts.MachineID); err == nil {
 			return sys, nil
 		}
 	}
 	if facts.FQDN != "" {
-		return f.systems.GetByFQDN(ctx, tenantID, facts.FQDN)
+		return f.systems.GetByFQDN(ctx, facts.FQDN)
 	}
 	return nil, domain.ErrNotFound
 }
@@ -326,7 +299,6 @@ func (f *Fleet) newDeviceSystem(tok *domain.JoinToken, facts domain.DeviceFacts,
 	}
 	sys := &domain.System{
 		ID:          f.id(),
-		TenantID:    tok.TenantID,
 		Name:        name,
 		FQDN:        facts.FQDN,
 		MachineID:   facts.MachineID,
@@ -365,8 +337,8 @@ func (f *Fleet) applyFacts(sys *domain.System, facts domain.DeviceFacts, now tim
 }
 
 // ApproveSystem activates a device that joined under a manual-approval key.
-func (f *Fleet) ApproveSystem(ctx context.Context, tenantID, id string) (*domain.System, error) {
-	sys, err := f.systems.Get(ctx, tenantID, id)
+func (f *Fleet) ApproveSystem(ctx context.Context, id string) (*domain.System, error) {
+	sys, err := f.systems.Get(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -394,8 +366,8 @@ func (f *Fleet) AuthenticateAgent(ctx context.Context, apiKey string) (*domain.A
 // RecordHeartbeat stores a heartbeat and advances the system's last-check-in and
 // health. The caller must have already authenticated the agent and confirmed it
 // owns systemID.
-func (f *Fleet) RecordHeartbeat(ctx context.Context, tenantID string, hb *domain.Heartbeat) error {
-	sys, err := f.systems.Get(ctx, tenantID, hb.SystemID)
+func (f *Fleet) RecordHeartbeat(ctx context.Context, hb *domain.Heartbeat) error {
+	sys, err := f.systems.Get(ctx, hb.SystemID)
 	if err != nil {
 		return err
 	}
@@ -416,8 +388,8 @@ func (f *Fleet) RecordHeartbeat(ctx context.Context, tenantID string, hb *domain
 
 // RecordInventory stores an inventory snapshot and back-fills the derived facts
 // (arch, OS) onto the system record for cheap querying.
-func (f *Fleet) RecordInventory(ctx context.Context, tenantID string, inv *domain.Inventory) error {
-	sys, err := f.systems.Get(ctx, tenantID, inv.SystemID)
+func (f *Fleet) RecordInventory(ctx context.Context, inv *domain.Inventory) error {
+	sys, err := f.systems.Get(ctx, inv.SystemID)
 	if err != nil {
 		return err
 	}
@@ -432,17 +404,17 @@ func (f *Fleet) RecordInventory(ctx context.Context, tenantID string, inv *domai
 }
 
 // GetInventory returns the latest inventory snapshot for a system.
-func (f *Fleet) GetInventory(ctx context.Context, tenantID, systemID string) (*domain.Inventory, error) {
-	if _, err := f.systems.Get(ctx, tenantID, systemID); err != nil {
+func (f *Fleet) GetInventory(ctx context.Context, systemID string) (*domain.Inventory, error) {
+	if _, err := f.systems.Get(ctx, systemID); err != nil {
 		return nil, err
 	}
 	return f.telemetry.GetInventory(ctx, systemID)
 }
 
 // LatestMetrics returns the most recent heartbeat (metrics + self-assessment)
-// for a system, scoped to the tenant. Used by the CLI `monitor` command.
-func (f *Fleet) LatestMetrics(ctx context.Context, tenantID, systemID string) (*domain.Heartbeat, error) {
-	if _, err := f.systems.Get(ctx, tenantID, systemID); err != nil {
+// for a system.
+func (f *Fleet) LatestMetrics(ctx context.Context, systemID string) (*domain.Heartbeat, error) {
+	if _, err := f.systems.Get(ctx, systemID); err != nil {
 		return nil, err
 	}
 	return f.telemetry.LatestHeartbeat(ctx, systemID)

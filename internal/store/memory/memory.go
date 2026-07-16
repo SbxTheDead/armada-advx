@@ -13,7 +13,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/SbxTheDead/armada/internal/domain"
 	"github.com/SbxTheDead/armada/internal/store"
@@ -22,15 +21,15 @@ import (
 // core holds the actual data behind one lock. The fleet is small (hosts, not
 // events) so coarse locking is appropriate.
 type core struct {
-	mu         sync.RWMutex
-	systems    map[string]*domain.System        // key: tenantID/id
-	joinTokens map[string]*domain.JoinToken     // key: hash
-	identities map[string]*domain.AgentIdentity // key: tenantID/systemID
-	byAPIKey   map[string]string                // apiKeyHash -> tenantID/systemID
-	heartbeats map[string]*domain.Heartbeat     // key: systemID (latest only)
-	inventory  map[string]*domain.Inventory     // key: systemID
-	jobs       map[string]*domain.Job           // key: tenantID/id
-	tasks      map[string]*domain.Task          // key: id
+	mu          sync.RWMutex
+	systems     map[string]*domain.System        // key: id
+	joinTokens  map[string]*domain.JoinToken     // key: hash
+	identities  map[string]*domain.AgentIdentity // key: systemID
+	byAPIKey    map[string]string                // apiKeyHash -> systemID
+	heartbeats  map[string]*domain.Heartbeat     // key: systemID (latest only)
+	inventory   map[string]*domain.Inventory     // key: systemID
+	deployments map[string]*domain.Deployment    // key: id
+	services    map[string]*domain.Service       // key: id
 }
 
 // DB is the set of port adapters returned by New. Wire each field into the
@@ -40,7 +39,7 @@ type DB struct {
 	JoinTokens *JoinTokenStore
 	Identities *IdentityStore
 	Telemetry  *TelemetryStore
-	Work       *WorkStore
+	Deploys    *DeployStore
 
 	// core is the shared data backing every adapter. It is exposed to the
 	// snapshot persistence layer (persist.go) so the whole store can be
@@ -51,26 +50,24 @@ type DB struct {
 // New constructs an initialised in-memory DB.
 func New() *DB {
 	c := &core{
-		systems:    make(map[string]*domain.System),
-		joinTokens: make(map[string]*domain.JoinToken),
-		identities: make(map[string]*domain.AgentIdentity),
-		byAPIKey:   make(map[string]string),
-		heartbeats: make(map[string]*domain.Heartbeat),
-		inventory:  make(map[string]*domain.Inventory),
-		jobs:       make(map[string]*domain.Job),
-		tasks:      make(map[string]*domain.Task),
+		systems:     make(map[string]*domain.System),
+		joinTokens:  make(map[string]*domain.JoinToken),
+		identities:  make(map[string]*domain.AgentIdentity),
+		byAPIKey:    make(map[string]string),
+		heartbeats:  make(map[string]*domain.Heartbeat),
+		inventory:   make(map[string]*domain.Inventory),
+		deployments: make(map[string]*domain.Deployment),
+		services:    make(map[string]*domain.Service),
 	}
 	return &DB{
 		Systems:    &SystemStore{c},
 		JoinTokens: &JoinTokenStore{c},
 		Identities: &IdentityStore{c},
 		Telemetry:  &TelemetryStore{c},
-		Work:       &WorkStore{c},
+		Deploys:    &DeployStore{c},
 		core:       c,
 	}
 }
-
-func sysKey(tenantID, id string) string { return tenantID + "/" + id }
 
 // --- SystemStore ---
 
@@ -82,19 +79,19 @@ func (s *SystemStore) Create(ctx context.Context, sys *domain.System) error {
 	s.c.mu.Lock()
 	defer s.c.mu.Unlock()
 	for _, existing := range s.c.systems {
-		if existing.TenantID == sys.TenantID && strings.EqualFold(existing.FQDN, sys.FQDN) {
+		if strings.EqualFold(existing.FQDN, sys.FQDN) {
 			return domain.ErrAlreadyExists
 		}
 	}
 	cp := *sys
-	s.c.systems[sysKey(sys.TenantID, sys.ID)] = &cp
+	s.c.systems[sys.ID] = &cp
 	return nil
 }
 
-func (s *SystemStore) Get(ctx context.Context, tenantID, id string) (*domain.System, error) {
+func (s *SystemStore) Get(ctx context.Context, id string) (*domain.System, error) {
 	s.c.mu.RLock()
 	defer s.c.mu.RUnlock()
-	sys, ok := s.c.systems[sysKey(tenantID, id)]
+	sys, ok := s.c.systems[id]
 	if !ok {
 		return nil, domain.ErrNotFound
 	}
@@ -102,11 +99,11 @@ func (s *SystemStore) Get(ctx context.Context, tenantID, id string) (*domain.Sys
 	return &cp, nil
 }
 
-func (s *SystemStore) GetByFQDN(ctx context.Context, tenantID, fqdn string) (*domain.System, error) {
+func (s *SystemStore) GetByFQDN(ctx context.Context, fqdn string) (*domain.System, error) {
 	s.c.mu.RLock()
 	defer s.c.mu.RUnlock()
 	for _, sys := range s.c.systems {
-		if sys.TenantID == tenantID && strings.EqualFold(sys.FQDN, fqdn) {
+		if strings.EqualFold(sys.FQDN, fqdn) {
 			cp := *sys
 			return &cp, nil
 		}
@@ -114,14 +111,14 @@ func (s *SystemStore) GetByFQDN(ctx context.Context, tenantID, fqdn string) (*do
 	return nil, domain.ErrNotFound
 }
 
-func (s *SystemStore) GetByMachineID(ctx context.Context, tenantID, machineID string) (*domain.System, error) {
+func (s *SystemStore) GetByMachineID(ctx context.Context, machineID string) (*domain.System, error) {
 	if machineID == "" {
 		return nil, domain.ErrNotFound
 	}
 	s.c.mu.RLock()
 	defer s.c.mu.RUnlock()
 	for _, sys := range s.c.systems {
-		if sys.TenantID == tenantID && sys.MachineID == machineID {
+		if sys.MachineID == machineID {
 			cp := *sys
 			return &cp, nil
 		}
@@ -129,13 +126,13 @@ func (s *SystemStore) GetByMachineID(ctx context.Context, tenantID, machineID st
 	return nil, domain.ErrNotFound
 }
 
-func (s *SystemStore) List(ctx context.Context, tenantID string, f store.SystemFilter) ([]*domain.System, error) {
+func (s *SystemStore) List(ctx context.Context, f store.SystemFilter) ([]*domain.System, error) {
 	s.c.mu.RLock()
 	defer s.c.mu.RUnlock()
 
 	var out []*domain.System
 	for _, sys := range s.c.systems {
-		if sys.TenantID != tenantID || !matches(sys, f) {
+		if !matches(sys, f) {
 			continue
 		}
 		cp := *sys
@@ -153,12 +150,11 @@ func (s *SystemStore) List(ctx context.Context, tenantID string, f store.SystemF
 func (s *SystemStore) Update(ctx context.Context, sys *domain.System) error {
 	s.c.mu.Lock()
 	defer s.c.mu.Unlock()
-	key := sysKey(sys.TenantID, sys.ID)
-	if _, ok := s.c.systems[key]; !ok {
+	if _, ok := s.c.systems[sys.ID]; !ok {
 		return domain.ErrNotFound
 	}
 	cp := *sys
-	s.c.systems[key] = &cp
+	s.c.systems[sys.ID] = &cp
 	return nil
 }
 
@@ -246,11 +242,11 @@ func (s *JoinTokenStore) GetByHash(ctx context.Context, hash string) (*domain.Jo
 	return &cp, nil
 }
 
-func (s *JoinTokenStore) GetByID(ctx context.Context, tenantID, id string) (*domain.JoinToken, error) {
+func (s *JoinTokenStore) GetByID(ctx context.Context, id string) (*domain.JoinToken, error) {
 	s.c.mu.RLock()
 	defer s.c.mu.RUnlock()
 	for _, t := range s.c.joinTokens {
-		if t.TenantID == tenantID && t.ID == id {
+		if t.ID == id {
 			cp := *t
 			return &cp, nil
 		}
@@ -258,15 +254,13 @@ func (s *JoinTokenStore) GetByID(ctx context.Context, tenantID, id string) (*dom
 	return nil, domain.ErrNotFound
 }
 
-func (s *JoinTokenStore) List(ctx context.Context, tenantID string) ([]*domain.JoinToken, error) {
+func (s *JoinTokenStore) List(ctx context.Context) ([]*domain.JoinToken, error) {
 	s.c.mu.RLock()
 	defer s.c.mu.RUnlock()
 	var out []*domain.JoinToken
 	for _, t := range s.c.joinTokens {
-		if t.TenantID == tenantID {
-			cp := *t
-			out = append(out, &cp)
-		}
+		cp := *t
+		out = append(out, &cp)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
 	return out, nil
@@ -293,15 +287,15 @@ func (s *IdentityStore) Create(ctx context.Context, id *domain.AgentIdentity) er
 	s.c.mu.Lock()
 	defer s.c.mu.Unlock()
 	cp := *id
-	s.c.identities[sysKey(id.TenantID, id.SystemID)] = &cp
-	s.c.byAPIKey[id.APIKeyHash] = sysKey(id.TenantID, id.SystemID)
+	s.c.identities[id.SystemID] = &cp
+	s.c.byAPIKey[id.APIKeyHash] = id.SystemID
 	return nil
 }
 
-func (s *IdentityStore) GetBySystem(ctx context.Context, tenantID, systemID string) (*domain.AgentIdentity, error) {
+func (s *IdentityStore) GetBySystem(ctx context.Context, systemID string) (*domain.AgentIdentity, error) {
 	s.c.mu.RLock()
 	defer s.c.mu.RUnlock()
-	id, ok := s.c.identities[sysKey(tenantID, systemID)]
+	id, ok := s.c.identities[systemID]
 	if !ok {
 		return nil, domain.ErrNotFound
 	}
@@ -324,71 +318,80 @@ func (s *IdentityStore) GetByAPIKeyHash(ctx context.Context, hash string) (*doma
 	return &cp, nil
 }
 
-// --- WorkStore ---
+// --- DeployStore ---
 
-type WorkStore struct{ c *core }
+type DeployStore struct{ c *core }
 
-var _ store.WorkStore = (*WorkStore)(nil)
+var _ store.DeployStore = (*DeployStore)(nil)
 
-func (s *WorkStore) CreateJob(ctx context.Context, j *domain.Job) error {
+func (s *DeployStore) CreateDeployment(ctx context.Context, d *domain.Deployment) error {
 	s.c.mu.Lock()
 	defer s.c.mu.Unlock()
-	cp := *j
-	s.c.jobs[sysKey(j.TenantID, j.ID)] = &cp
+	cp := *d
+	s.c.deployments[d.ID] = &cp
 	return nil
 }
 
-func (s *WorkStore) GetJob(ctx context.Context, tenantID, id string) (*domain.Job, error) {
+func (s *DeployStore) GetDeployment(ctx context.Context, id string) (*domain.Deployment, error) {
 	s.c.mu.RLock()
 	defer s.c.mu.RUnlock()
-	j, ok := s.c.jobs[sysKey(tenantID, id)]
+	d, ok := s.c.deployments[id]
 	if !ok {
 		return nil, domain.ErrNotFound
 	}
-	cp := *j
+	cp := *d
 	return &cp, nil
 }
 
-func (s *WorkStore) ListJobs(ctx context.Context, tenantID string) ([]*domain.Job, error) {
+func (s *DeployStore) ListDeployments(ctx context.Context) ([]*domain.Deployment, error) {
 	s.c.mu.RLock()
 	defer s.c.mu.RUnlock()
-	var out []*domain.Job
-	for _, j := range s.c.jobs {
-		if j.TenantID == tenantID {
-			cp := *j
-			out = append(out, &cp)
-		}
+	var out []*domain.Deployment
+	for _, d := range s.c.deployments {
+		cp := *d
+		out = append(out, &cp)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	return out, nil
 }
 
-func (s *WorkStore) CreateTask(ctx context.Context, t *domain.Task) error {
+func (s *DeployStore) UpdateDeployment(ctx context.Context, d *domain.Deployment) error {
 	s.c.mu.Lock()
 	defer s.c.mu.Unlock()
-	cp := *t
-	s.c.tasks[t.ID] = &cp
+	if _, ok := s.c.deployments[d.ID]; !ok {
+		return domain.ErrNotFound
+	}
+	cp := *d
+	s.c.deployments[d.ID] = &cp
 	return nil
 }
 
-func (s *WorkStore) GetTask(ctx context.Context, tenantID, id string) (*domain.Task, error) {
+func (s *DeployStore) CreateService(ctx context.Context, svc *domain.Service) error {
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
+	cp := *svc
+	s.c.services[svc.ID] = &cp
+	return nil
+}
+
+func (s *DeployStore) GetService(ctx context.Context, id string) (*domain.Service, error) {
 	s.c.mu.RLock()
 	defer s.c.mu.RUnlock()
-	t, ok := s.c.tasks[id]
-	if !ok || t.TenantID != tenantID {
+	svc, ok := s.c.services[id]
+	if !ok {
 		return nil, domain.ErrNotFound
 	}
-	cp := *t
+	cp := *svc
 	return &cp, nil
 }
 
-func (s *WorkStore) ListTasksByJob(ctx context.Context, tenantID, jobID string) ([]*domain.Task, error) {
+func (s *DeployStore) ListServicesByDeployment(ctx context.Context, deploymentID string) ([]*domain.Service, error) {
 	s.c.mu.RLock()
 	defer s.c.mu.RUnlock()
-	var out []*domain.Task
-	for _, t := range s.c.tasks {
-		if t.TenantID == tenantID && t.JobID == jobID {
-			cp := *t
+	var out []*domain.Service
+	for _, svc := range s.c.services {
+		if svc.DeploymentID == deploymentID {
+			cp := *svc
 			out = append(out, &cp)
 		}
 	}
@@ -396,47 +399,36 @@ func (s *WorkStore) ListTasksByJob(ctx context.Context, tenantID, jobID string) 
 	return out, nil
 }
 
-// ClaimReadyForSystem transitions a system's claimable tasks to in_progress
-// (incrementing attempt, stamping StartedAt) and returns them.
-func (s *WorkStore) ClaimReadyForSystem(ctx context.Context, tenantID, systemID string, now time.Time) ([]*domain.Task, error) {
-	s.c.mu.Lock()
-	defer s.c.mu.Unlock()
-	var out []*domain.Task
-	for _, t := range s.c.tasks {
-		if t.TenantID == tenantID && t.SystemID == systemID && t.Claimable(now) {
-			t.Status = domain.TaskInProgress
-			t.Attempt++
-			started := now
-			t.StartedAt = &started
-			t.NextAttemptAt = nil
-			cp := *t
-			out = append(out, &cp)
+// ListForSystem returns the services a device needs to act on: everything it
+// must keep running, plus the ones it must still wind down (un-desired but not
+// yet confirmed stopped). Services it has already reported stopped are omitted —
+// there is nothing left for the agent to do about them.
+func (s *DeployStore) ListForSystem(ctx context.Context, systemID string) ([]*domain.Service, error) {
+	s.c.mu.RLock()
+	defer s.c.mu.RUnlock()
+	var out []*domain.Service
+	for _, svc := range s.c.services {
+		if svc.SystemID != systemID {
+			continue
 		}
+		if !svc.Desired && svc.State == domain.ServiceStopped {
+			continue
+		}
+		cp := *svc
+		out = append(out, &cp)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
 }
 
-func (s *WorkStore) UpdateTask(ctx context.Context, t *domain.Task) error {
+func (s *DeployStore) UpdateService(ctx context.Context, svc *domain.Service) error {
 	s.c.mu.Lock()
 	defer s.c.mu.Unlock()
-	if _, ok := s.c.tasks[t.ID]; !ok {
+	if _, ok := s.c.services[svc.ID]; !ok {
 		return domain.ErrNotFound
 	}
-	cp := *t
-	s.c.tasks[t.ID] = &cp
-	return nil
-}
-
-func (s *WorkStore) UpdateJob(ctx context.Context, j *domain.Job) error {
-	s.c.mu.Lock()
-	defer s.c.mu.Unlock()
-	key := sysKey(j.TenantID, j.ID)
-	if _, ok := s.c.jobs[key]; !ok {
-		return domain.ErrNotFound
-	}
-	cp := *j
-	s.c.jobs[key] = &cp
+	cp := *svc
+	s.c.services[svc.ID] = &cp
 	return nil
 }
 

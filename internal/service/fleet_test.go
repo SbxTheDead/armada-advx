@@ -20,7 +20,7 @@ func newFleet(t *testing.T, clk *fixedClock) (*service.Fleet, *memory.DB) {
 	t.Helper()
 	db := memory.New()
 	seq := 0
-	f := service.NewFleet(db.Systems, db.JoinTokens, db.Identities, db.Telemetry, db.Work, service.Options{
+	f := service.NewFleet(db.Systems, db.JoinTokens, db.Identities, db.Telemetry, db.Deploys, service.Options{
 		Now: clk.now,
 		IDGen: func() string {
 			seq++
@@ -52,7 +52,7 @@ func TestHeartbeatDrivesHealth(t *testing.T) {
 	ctx := context.Background()
 
 	sys := joinOne(t, f,
-		service.NewJoinTokenInput{TenantID: "t1"},
+		service.NewJoinTokenInput{},
 		domain.DeviceFacts{MachineID: "m1", Hostname: "web-1", FQDN: "web1.example.com"},
 	)
 	if sys.Lifecycle != domain.LifecycleEnrolled {
@@ -60,10 +60,10 @@ func TestHeartbeatDrivesHealth(t *testing.T) {
 	}
 
 	// Heartbeat flips health to healthy and records the agent version.
-	if err := f.RecordHeartbeat(ctx, "t1", &domain.Heartbeat{SystemID: sys.ID, AgentVersion: "1.0.0"}); err != nil {
+	if err := f.RecordHeartbeat(ctx, &domain.Heartbeat{SystemID: sys.ID, AgentVersion: "1.0.0"}); err != nil {
 		t.Fatalf("heartbeat: %v", err)
 	}
-	got, err := f.GetSystem(ctx, "t1", sys.ID)
+	got, err := f.GetSystem(ctx, sys.ID)
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
@@ -76,7 +76,7 @@ func TestHeartbeatDrivesHealth(t *testing.T) {
 
 	// Advance time past 3 intervals: system reads offline at query time.
 	clk.t = clk.t.Add(4 * time.Minute)
-	got, _ = f.GetSystem(ctx, "t1", sys.ID)
+	got, _ = f.GetSystem(ctx, sys.ID)
 	if got.Health != domain.HealthOffline {
 		t.Fatalf("want offline after missed heartbeats, got %s", got.Health)
 	}
@@ -87,7 +87,7 @@ func TestAuthenticateAgent(t *testing.T) {
 	f, _ := newFleet(t, clk)
 	ctx := context.Background()
 
-	key, _, _ := f.CreateJoinToken(ctx, service.NewJoinTokenInput{TenantID: "t1"})
+	key, _, _ := f.CreateJoinToken(ctx, service.NewJoinTokenInput{})
 	res, err := f.JoinWithToken(ctx, key, domain.DeviceFacts{MachineID: "m1", Hostname: "h1"})
 	if err != nil {
 		t.Fatalf("join: %v", err)
@@ -111,15 +111,15 @@ func TestListSystems_Filter(t *testing.T) {
 
 	// Two keys with different region presets, one device each.
 	_ = joinOne(t, f,
-		service.NewJoinTokenInput{TenantID: "t1", Region: "eu"},
+		service.NewJoinTokenInput{Region: "eu"},
 		domain.DeviceFacts{MachineID: "m-a", Hostname: "a", FQDN: "a.ex"},
 	)
 	_ = joinOne(t, f,
-		service.NewJoinTokenInput{TenantID: "t1", Region: "us"},
+		service.NewJoinTokenInput{Region: "us"},
 		domain.DeviceFacts{MachineID: "m-b", Hostname: "b", FQDN: "b.ex"},
 	)
 
-	got, err := f.ListSystems(ctx, "t1", store.SystemFilter{Region: "eu"})
+	got, err := f.ListSystems(ctx, store.SystemFilter{Region: "eu"})
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}

@@ -1,7 +1,8 @@
-// Package pyrun executes Python module scripts on the device using its installed
-// Python interpreter. Python modules run with the agent's full privileges (no
-// sandbox) and require Python to be present — if none is found the task fails
-// with a clear message. For devices without Python, use a native module.
+// Package pyrun starts Python module scripts on the device using its installed
+// Python interpreter, as long-lived processes for the supervisor to keep alive.
+// Python modules run with the agent's full privileges (no sandbox) and require
+// Python to be present — if none is found the service fails with a clear
+// message. For devices without Python, use a native module.
 package pyrun
 
 import (
@@ -14,18 +15,11 @@ import (
 	"time"
 
 	"github.com/SbxTheDead/armada/internal/agent/ephemeral"
+	"github.com/SbxTheDead/armada/internal/agent/proc"
 )
 
-// Result is the outcome of running a Python module.
-type Result struct {
-	ExitCode int
-	Output   string
-}
-
-// Runner executes Python scripts.
+// Runner starts Python scripts.
 type Runner struct {
-	// Timeout bounds a single script run.
-	Timeout time.Duration
 	// Interpreter overrides auto-discovery when set (e.g. from ARMADA_PYTHON).
 	Interpreter string
 	// candidates is the discovery order; overridable in tests.
@@ -36,7 +30,6 @@ type Runner struct {
 // non-empty it is used verbatim.
 func New(interpreter string) *Runner {
 	return &Runner{
-		Timeout:     5 * time.Minute,
 		Interpreter: interpreter,
 		// python3/python may be Windows Store stubs; py (the launcher) and a
 		// concrete python3 are tried too. discover() verifies each actually runs.
@@ -44,43 +37,31 @@ func New(interpreter string) *Runner {
 	}
 }
 
-// Run writes the script to a temp file and executes it with the discovered
-// interpreter, passing args as script arguments and capturing combined output.
-func (rn *Runner) Run(ctx context.Context, script []byte, args []string) (Result, error) {
+// Start writes the script to an ephemeral file and launches it with the
+// discovered interpreter, passing args as script arguments. The returned process
+// runs until it exits or is stopped; the script is removed when it does.
+//
+// ctx bounds only interpreter discovery, not the process: the module is a daemon
+// and outlives the call.
+func (rn *Runner) Start(ctx context.Context, script []byte, args []string) (*proc.Process, error) {
 	interp, err := rn.discover(ctx)
 	if err != nil {
-		return Result{}, err
+		return nil, err
 	}
-
-	timeout := rn.Timeout
-	if timeout <= 0 {
-		timeout = 5 * time.Minute
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 
 	// RAM-backed where available (spares flash, faster); scripts don't need to
 	// be marked executable, so noexec tmpfs is not a concern here.
 	dir, err := os.MkdirTemp(ephemeral.Dir(), "armada-py-*")
 	if err != nil {
-		return Result{}, fmt.Errorf("temp dir: %w", err)
+		return nil, fmt.Errorf("temp dir: %w", err)
 	}
-	defer os.RemoveAll(dir)
 	scriptPath := filepath.Join(dir, "module.py")
 	if err := os.WriteFile(scriptPath, script, 0o600); err != nil {
-		return Result{}, fmt.Errorf("write script: %w", err)
+		os.RemoveAll(dir)
+		return nil, fmt.Errorf("write script: %w", err)
 	}
-
 	cmdArgs := append([]string{scriptPath}, args...)
-	cmd := exec.CommandContext(ctx, interp, cmdArgs...)
-	out, err := cmd.CombinedOutput()
-	code := 0
-	if ee, ok := err.(*exec.ExitError); ok {
-		code = ee.ExitCode()
-	} else if err != nil {
-		return Result{Output: string(out)}, fmt.Errorf("run python: %w", err)
-	}
-	return Result{ExitCode: code, Output: string(out)}, nil
+	return proc.Start(interp, cmdArgs, func() { os.RemoveAll(dir) })
 }
 
 // discover returns the first interpreter that reports a Python version. This
