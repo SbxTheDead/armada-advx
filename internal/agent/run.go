@@ -61,7 +61,10 @@ func Run(ctx context.Context, cfg config.Agent, log *slog.Logger, version string
 		}
 	}
 
-	rs := runners{py: pyrun.New(cfg.PythonInterpreter), native: nativerun.New()}
+	rs := runners{py: pyrun.New(cfg.PythonInterpreter), native: nativerun.New(), signKeys: cfg.ModulePubKeys}
+	if len(rs.signKeys) > 0 {
+		log.Info("module signing enforced", "trusted_keys", len(rs.signKeys))
+	}
 
 	hbTicker := time.NewTicker(cfg.HeartbeatInterval)
 	defer hbTicker.Stop()
@@ -144,17 +147,6 @@ func sendInventory(ctx context.Context, client *Client, systemID string, log *sl
 	inv.SystemID = systemID
 	if err := client.SendInventory(ctx, inv); err != nil {
 		log.Warn("inventory upload failed", "err", err)
-	}
-}
-
-// collectMetrics gathers lightweight runtime metrics. This scaffold reports the
-// Go runtime's memory view; the platform-specific collectors (procfs, GetTick-
-// Count, sysctl) plug in behind this function.
-func collectMetrics() domain.Metrics {
-	var ms runtime.MemStats
-	runtime.ReadMemStats(&ms)
-	return domain.Metrics{
-		MemUsedBytes: ms.Alloc,
 	}
 }
 
