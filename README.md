@@ -4,9 +4,10 @@ An API-first fleet-management platform for infrastructure you own or are
 explicitly authorized to administer: VPSes, dedicated servers, homelab nodes,
 SBCs, edge devices, and lab machines.
 
-There is **no web dashboard and no CLI**. You manage and monitor the fleet
-entirely through the REST API, from `curl`, a script, or whatever client you
-prefer.
+There is **no web dashboard**. You manage and monitor the fleet entirely
+through the REST API — from `curl`, a script, or whatever client you prefer —
+or through the bundled [`armada` operator CLI](#operator-cli), a thin,
+stateless wrapper over that same API.
 
 Armada runs modules **continuously**: you declare that a module should run on a
 set of devices, and each device's agent keeps it alive — restarting it if it
@@ -323,6 +324,34 @@ Operator endpoints require `Authorization: Bearer <operator-token>`:
 repeatable `tag`, `arch`, `os`, `lifecycle`, `health`, `limit`, `offset`.
 `POST /api/v1/deployments` takes `{"module":…, "args":[…]}` plus the same
 selector fields.
+
+### Operator CLI
+
+`make cli` builds `bin/armada`, a stateless command-line wrapper over the
+operator API above — nothing the CLI does is unavailable to `curl`. It reads its
+connection settings from flags, then the environment, then `~/.armada`:
+
+```sh
+# ~/.armada  (KEY=VALUE; quote tokens with shell-special characters)
+ARMADA_URL=https://control.example.com
+ARMADA_TOKEN='op-secret'
+```
+
+```sh
+armada systems region=eu-west health=healthy   # filtered device table
+armada system <id>                              # device detail (JSON)
+armada approve <id>                             # approve a manual-join device
+armada modules                                  # deployable module catalog
+armada deploy ftp region=eu-west tags=edge,prod # declare a continuous deployment
+armada deployments                              # rollout status
+armada rm <id>                                  # withdraw a deployment
+armada join-token create name=fleet ttl_seconds=3600
+```
+
+`systems` and `modules` render as tables; everything else prints JSON. Add
+`--json` to force raw JSON, `--url`/`--token` to override the connection, or
+`--insecure` for a self-signed control plane in development. Run `armada help`
+for the full command list.
 
 Agent endpoints:
 

@@ -14,14 +14,18 @@ AGENT_TARGETS := \
 	windows/amd64 windows/arm64 windows/386 \
 	freebsd/amd64 openbsd/amd64 netbsd/amd64
 
-.PHONY: all build server server-nats agent relay test test-nats vet cover clean agents
+.PHONY: all build server server-nats cli agent relay test test-nats vet cover clean agents
 
 all: build
 
-build: server agent relay
+build: server agent relay cli
 
 server:
 	go build -trimpath -ldflags "$(LDFLAGS)" -o $(BINDIR)/armada-server ./cmd/armada-server
+
+# Operator command-line client: a thin wrapper over the REST API.
+cli:
+	go build -trimpath -ldflags "$(LDFLAGS)" -o $(BINDIR)/armada ./cmd/armada
 
 # Control plane with NATS service dispatch compiled in, for multi-node
 # deployments where a deployment created on one node must wake an agent
