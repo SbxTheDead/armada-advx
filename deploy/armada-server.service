@@ -1,0 +1,36 @@
+[Unit]
+# Armada control plane — autostarts on boot and restarts on failure.
+# Install:
+#   sudo cp deploy/armada-server.service /etc/systemd/system/
+#   sudo cp deploy/armada-server.env.example /etc/armada/server.env   # then edit it
+#   sudo mkdir -p /etc/armada && sudo install -m600 deploy/armada-server.env.example /etc/armada/server.env
+#   sudo systemctl daemon-reload && sudo systemctl enable --now armada-server
+Description=Armada Control Plane (fleet management server)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Secrets and tuning live in this file (operator token, listen address, etc.).
+EnvironmentFile=/etc/armada/server.env
+
+# StateDirectory creates and owns /var/lib/armada. Durable fleet state (systems,
+# join keys, agent identities, jobs) is snapshotted here, so a reboot keeps the
+# whole fleet — served from RAM at runtime, flushed to disk on an interval and
+# on shutdown, reloaded on boot.
+StateDirectory=armada
+Environment=ARMADA_STATE_FILE=/var/lib/armada/state.json
+
+ExecStart=/usr/local/bin/armada-server
+Restart=always
+RestartSec=3
+
+# Hardening: the control plane needs no elevated privileges.
+DynamicUser=yes
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

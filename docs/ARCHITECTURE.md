@@ -163,8 +163,14 @@ no external services.
 agent_identities, heartbeats, inventory_snapshots, with per-tenant indexes and
 GIN indexes on tags/labels). Wiring it is a pure adapter addition.
 
-> **Current limitation:** the in-memory store means restarting `armada-server`
-> loses all state (systems, keys, jobs). Postgres is the first production step.
+> **Durability:** the in-memory store is snapshot-persisted when
+> `ARMADA_STATE_FILE` is set — the working set stays in RAM, but the whole store
+> is flushed to a single JSON file on an interval and on shutdown, and reloaded
+> on boot (`internal/store/memory/persist.go`), the way Redis RDB snapshots
+> work. Writes are atomic (temp file + rename); the credential hashes the domain
+> types omit from JSON are serialized explicitly so join keys and agent auth
+> survive a reload. A hard crash loses at most one snapshot interval; a clean
+> restart loses nothing. PostgreSQL remains the next step for multi-node.
 
 ---
 
@@ -339,8 +345,11 @@ The next update (broker push, task state machine, batching) fits the existing se
 
 ## 15. Known gaps & roadmap
 
-- **Persistence:** wire the PostgreSQL adapter (schema ready) so state survives restart.
-- **Real metrics:** the agent's `collectMetrics` is a stub (reports Go runtime
-  memory only); wire real CPU/mem/disk/load/temp collectors per platform.
+- **Persistence:** ✅ durable snapshot persistence lands via `ARMADA_STATE_FILE`
+  (RAM-speed store that survives restart/reboot). Wiring the PostgreSQL adapter
+  (schema ready) is the next step for multi-node scale.
+- **Real metrics:** ✅ the agent now collects real host metrics per platform —
+  CPU/mem/disk/load/net/temp on Linux (procfs/sysfs/statfs), CPU/mem/disk on
+  Windows (kernel32), graceful zeros elsewhere (`internal/agent/metrics*.go`).
 - **Then:** the broker/state-machine/batching update above; gRPC + SDKs;
   OAuth2/OIDC + RBAC; module signing + sandbox; Prometheus/OTel; file transfer.

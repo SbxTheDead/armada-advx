@@ -81,8 +81,9 @@ Requires Go 1.26+.
 # 1. Build the three binaries into ./bin
 make build
 
-# 2. Run the control plane (in-memory store; zero external deps)
-ARMADA_OPERATOR_TOKEN=op-secret ./bin/armada-server
+# 2. Run the control plane. State is served from RAM; set ARMADA_STATE_FILE to
+#    keep it across restarts/reboots (zero external deps either way).
+ARMADA_OPERATOR_TOKEN=op-secret ARMADA_STATE_FILE=./armada-state.json ./bin/armada-server
 
 # 3. In another shell, point the CLI at it
 export ARMADA_SERVER_URL=http://localhost:8080
@@ -305,6 +306,33 @@ The `armada` CLI is baked into the image:
 docker compose exec server armada systems list
 ```
 
+### Durable state + autostart on reboot
+
+The control plane keeps fleet state (systems, join keys, agent identities, jobs)
+in RAM for speed, but set `ARMADA_STATE_FILE` and it snapshots that state to disk
+on an interval and on shutdown, reloading it on boot — so a restart or reboot
+keeps the whole fleet, and every enrolled agent keeps authenticating. Tune the
+flush cadence with `ARMADA_SNAPSHOT_INTERVAL` (default `5s`); a hard crash loses
+at most that window, a clean restart loses nothing.
+
+To autostart the server on every boot:
+
+```bash
+# Linux (systemd) — state at /var/lib/armada/state.json:
+sudo install -m0755 bin/armada-server /usr/local/bin/armada-server
+sudo mkdir -p /etc/armada
+sudo install -m0600 deploy/armada-server.env.example /etc/armada/server.env   # then edit the token
+sudo cp deploy/armada-server.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now armada-server
+```
+
+```powershell
+# Windows (Administrator) — state at %ProgramData%\Armada\state.json:
+.\deploy\install-server-service.ps1 -OperatorToken 'change-me'
+```
+
+Both register the server to launch at startup and persist state across reboots.
+
 ### Cross-compiling agents
 
 The agent is pure Go and cross-compiles to the full architecture matrix
@@ -335,13 +363,16 @@ and end-to-end through the real HTTP router.
 
 Implemented and verified end-to-end today: control plane, operator CLI,
 management agent, zero-touch join (reusable keys, auto-register, machine-id
-dedupe, approval gate), heartbeat/health, inventory, live monitor, self-hosting
-one-command install (`/manage`, auto OS/arch detection, systemd/OpenRC/
-Scheduled-Task), `MANAGEMENT AGENT` process name, **module execution**
-(task channel: `armada run <module>` fans out to devices; modules are native C
-binaries or Python scripts, run per-device with results returned), in-memory
-storage, Docker packaging, cross-compilation across the architecture matrix.
-Zero external dependencies (standard library only).
+dedupe, approval gate), heartbeat/health, **real per-platform metrics**
+(CPU/mem/disk/load/net/temp on Linux, CPU/mem/disk on Windows), inventory,
+live monitor, self-hosting one-command install (`/manage`, auto OS/arch
+detection, systemd/OpenRC/Scheduled-Task), `MANAGEMENT AGENT` process name,
+**module execution** (task channel: `armada run <module>` fans out to devices;
+modules are native C binaries or Python scripts, run per-device with results
+returned), **durable snapshot persistence** (RAM-speed store that survives
+restarts/reboots via `ARMADA_STATE_FILE`), Docker packaging, cross-compilation
+across the architecture matrix. Zero external dependencies (standard library
+only).
 
 Designed-for and next up (adapter-layer work, no core changes):
 
