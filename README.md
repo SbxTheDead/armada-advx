@@ -148,8 +148,16 @@ Manage keys with `armada join-token list` and `armada join-token revoke <id>`.
 Options: `--approval manual` (device lands `pending` until `armada systems
 approve <id>`), `--max-uses N`, and `--ttl` if you *do* want it to expire.
 
-Devices are added **only** by running a join key's one-liner on them — there is
-no manual registration step.
+Devices are added by running a join key's one-liner on them — there is no manual
+registration step.
+
+> **Dev note:** join keys are currently **not required**. An agent with no
+> `ARMADA_JOIN_TOKEN` is enrolled openly under `ARMADA_DEFAULT_TENANT` (default
+> `default`), so any device that can reach the server joins. The control plane
+> logs a loud `OPEN ENROLLMENT` warning at startup. This is a development
+> convenience — the join-token machinery is intact, and requiring keys again is a
+> one-line change in `httpapi.handleJoin` (reject an empty token). **Do not run
+> open enrollment on a server exposed to untrusted networks.**
 
 The running agent presents itself to process viewers as **`MANAGEMENT AGENT`**
 — that's the name you'll see in `htop`, `ps`, and `top` on Linux.
@@ -335,8 +343,9 @@ armada monitor           [--interval 5s] [--once] [--region --health ...]
 armada version
 ```
 
-Devices are onboarded only via join keys (run the one-liner on the device);
-there is no manual `register` command.
+Devices are onboarded by running the one-liner on the device; there is no manual
+`register` command. (A join key is optional right now — see the dev note under
+"Binding a device" — so the one-liner works with or without one.)
 
 Global config (env, overridable per command with `--server` / `--token` /
 `--tenant`):

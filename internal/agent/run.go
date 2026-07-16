@@ -150,9 +150,11 @@ func ensureEnrolled(ctx context.Context, cfg config.Agent, client *Client, log *
 		fqdn, _ = os.Hostname()
 	}
 
-	// 2. Zero-touch: the reusable join key self-registers this device.
+	// 2. Zero-touch enrollment. A join key is optional right now: with one the
+	//    device redeems it, without one it enrolls openly (the control plane is
+	//    running with join keys not required). Either way it self-registers.
 	if cfg.JoinToken == "" {
-		return state{}, fmt.Errorf("agent has no API key or join key; set ARMADA_JOIN_TOKEN")
+		log.Warn("no ARMADA_JOIN_TOKEN set; attempting keyless (open) enrollment")
 	}
 	hostname, _ := os.Hostname()
 	mid := cfg.MachineID
@@ -175,7 +177,11 @@ func ensureEnrolled(ctx context.Context, cfg config.Agent, client *Client, log *
 		return state{}, fmt.Errorf("generate certificate request: %w", err)
 	}
 
-	log.Info("joining fleet with join key", "fqdn", fqdn, "machine_id", shortID(facts.MachineID))
+	mode := "join key"
+	if cfg.JoinToken == "" {
+		mode = "open enrollment (no key)"
+	}
+	log.Info("joining fleet", "mode", mode, "fqdn", fqdn, "machine_id", shortID(facts.MachineID))
 	res, err := client.Join(ctx, cfg.JoinToken, facts, string(csrPEM))
 	if err != nil {
 		return state{}, fmt.Errorf("join failed: %w", err)

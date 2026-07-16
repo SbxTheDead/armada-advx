@@ -108,8 +108,16 @@ func run(log *slog.Logger) error {
 		Events:            hub,
 		CA:                ca,
 		RequireClientCert: cfg.TLSRequireClientCert,
+		DefaultTenant:     cfg.DefaultTenant,
 	})
 	warnIfNoAgents(log, cfg.AgentDistDir)
+
+	// Join keys are not required right now: any device can enroll without one,
+	// under the default tenant. Make that impossible to miss in the logs so it
+	// can't quietly reach production. Re-require keys by restoring the
+	// empty-token rejection in httpapi.handleJoin.
+	log.Warn("OPEN ENROLLMENT: join keys are NOT required; any device that can reach this server will be enrolled",
+		"default_tenant", cfg.DefaultTenant)
 
 	httpServer := &http.Server{
 		Addr:         cfg.Addr,

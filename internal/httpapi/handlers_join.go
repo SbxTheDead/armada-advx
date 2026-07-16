@@ -28,11 +28,19 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
+	// Enrollment. A join key is currently NOT required: an agent with no key is
+	// enrolled openly under the default tenant. The join-token machinery is left
+	// intact — pass a key and it is validated as before — so requiring keys again
+	// is a one-line change here, not a rebuild.
+	var (
+		res *service.JoinResult
+		err error
+	)
 	if req.JoinToken == "" {
-		writeError(w, http.StatusBadRequest, "join_token is required")
-		return
+		res, err = s.fleet.JoinOpen(r.Context(), s.defaultTenant, req.DeviceFacts)
+	} else {
+		res, err = s.fleet.JoinWithToken(r.Context(), req.JoinToken, req.DeviceFacts)
 	}
-	res, err := s.fleet.JoinWithToken(r.Context(), req.JoinToken, req.DeviceFacts)
 	if err != nil {
 		writeDomainError(w, err)
 		return

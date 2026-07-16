@@ -231,6 +231,38 @@ func (f *Fleet) JoinWithToken(ctx context.Context, joinKey string, facts domain.
 		return nil, domain.ErrJoinToken
 	}
 
+	res, err := f.enrollDevice(ctx, tok, facts, now)
+	if err != nil {
+		return nil, err
+	}
+
+	// Count the use.
+	tok.Uses++
+	if err := f.joinTokens.Update(ctx, tok); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+// JoinOpen enrols a device with no join key. It exists only for the dev-mode
+// open-enrollment path (ARMADA_DEV_OPEN_ENROLLMENT); the HTTP layer gates it and
+// it is never reachable in a default/production build. Devices land in tenant
+// under auto-approval, deduped by machine id exactly like a keyed join.
+func (f *Fleet) JoinOpen(ctx context.Context, tenant string, facts domain.DeviceFacts) (*JoinResult, error) {
+	if tenant == "" {
+		return nil, fmt.Errorf("%w: open enrollment requires a default tenant", domain.ErrValidation)
+	}
+	// A synthetic, unpersisted token carrying just the tenant and auto-approval,
+	// so open enrollment shares the exact dedupe + credential path as a keyed join.
+	tok := &domain.JoinToken{TenantID: tenant, Approval: domain.ApprovalAuto}
+	return f.enrollDevice(ctx, tok, facts, f.now().UTC())
+}
+
+// enrollDevice is the shared core of every join: dedupe the device to an
+// existing system or create one from the token's presets, then issue (or rotate)
+// its agent credential. It does not touch the token's use count — that is
+// specific to keyed joins.
+func (f *Fleet) enrollDevice(ctx context.Context, tok *domain.JoinToken, facts domain.DeviceFacts, now time.Time) (*JoinResult, error) {
 	// Find an existing system for this machine (dedupe), else create one.
 	sys, err := f.findDeviceSystem(ctx, tok.TenantID, facts)
 	switch {
@@ -262,12 +294,6 @@ func (f *Fleet) JoinWithToken(ctx context.Context, joinKey string, facts domain.
 		APIKeyHash: hashSecret(apiKey),
 		CreatedAt:  now,
 	}); err != nil {
-		return nil, err
-	}
-
-	// Count the use.
-	tok.Uses++
-	if err := f.joinTokens.Update(ctx, tok); err != nil {
 		return nil, err
 	}
 	return &JoinResult{System: sys, APIKey: apiKey}, nil

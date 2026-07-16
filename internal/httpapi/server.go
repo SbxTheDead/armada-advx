@@ -31,6 +31,8 @@ type Server struct {
 	// caller must present a CA-issued certificate whose CN matches the system
 	// its bearer key resolves to.
 	requireClientCert bool
+	// defaultTenant is the tenant a keyless (open-enrollment) device lands in.
+	defaultTenant string
 }
 
 // Config configures the HTTP server.
@@ -48,6 +50,9 @@ type Config struct {
 	// RequireClientCert enforces mTLS on agent routes. Requires CA to be set and
 	// the listener to be TLS with a client CA pool.
 	RequireClientCert bool
+	// DefaultTenant is the tenant a keyless (open-enrollment) device lands in.
+	// Defaults to "default" when empty.
+	DefaultTenant string
 }
 
 // New builds a Server.
@@ -64,6 +69,10 @@ func New(cfg Config) *Server {
 	if moduleDir == "" {
 		moduleDir = "modules/dist"
 	}
+	defaultTenant := cfg.DefaultTenant
+	if defaultTenant == "" {
+		defaultTenant = "default"
+	}
 	return &Server{
 		fleet:             cfg.Fleet,
 		log:               log,
@@ -74,6 +83,7 @@ func New(cfg Config) *Server {
 		events:            cfg.Events,
 		ca:                cfg.CA,
 		requireClientCert: cfg.RequireClientCert,
+		defaultTenant:     defaultTenant,
 	}
 }
 

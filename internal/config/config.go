@@ -82,6 +82,11 @@ type Server struct {
 	// NATSSubjectPrefix namespaces this fleet's subjects on a shared NATS
 	// cluster (default "armada").
 	NATSSubjectPrefix string
+
+	// DefaultTenant is the tenant a keyless (open-enrollment) device lands in.
+	// Join keys are currently not required; a device that joins without one is
+	// enrolled here. Defaults to "default".
+	DefaultTenant string
 }
 
 // TLSEnabled reports whether the control plane should serve TLS.
@@ -119,6 +124,7 @@ func LoadServer() Server {
 
 		NATSURL:           os.Getenv("ARMADA_NATS_URL"),
 		NATSSubjectPrefix: env("ARMADA_NATS_SUBJECT_PREFIX", "armada"),
+		DefaultTenant:     env("ARMADA_DEFAULT_TENANT", "default"),
 	}
 }
 
