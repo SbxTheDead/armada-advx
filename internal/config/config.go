@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -19,6 +20,16 @@ type Server struct {
 	// DatabaseURL selects the PostgreSQL DSN. When empty, the in-memory store
 	// is used (development only).
 	DatabaseURL string
+
+	// StateFile enables durable snapshot persistence for the in-memory store.
+	// When set, the whole fleet state is served from RAM but flushed to this
+	// file on an interval and on shutdown, and reloaded on boot — so a restart
+	// or reboot keeps every device, join key, and job. Empty = ephemeral.
+	StateFile string
+
+	// SnapshotInterval bounds how much recent state a hard crash (power loss)
+	// can lose; a clean shutdown flushes synchronously and loses nothing.
+	SnapshotInterval time.Duration
 
 	// AgentDistDir is the directory of cross-compiled agent binaries the
 	// control plane serves from /manage/bin/... . Populate it with `make agents`.
@@ -50,6 +61,8 @@ func LoadServer() Server {
 		ReadTimeout:       envDuration("ARMADA_READ_TIMEOUT", 15*time.Second),
 		WriteTimeout:      envDuration("ARMADA_WRITE_TIMEOUT", 15*time.Second),
 		DatabaseURL:       os.Getenv("ARMADA_DATABASE_URL"),
+		StateFile:         os.Getenv("ARMADA_STATE_FILE"),
+		SnapshotInterval:  envDuration("ARMADA_SNAPSHOT_INTERVAL", 5*time.Second),
 		AgentDistDir:      env("ARMADA_AGENT_DIST_DIR", "bin/agents"),
 		ModuleDir:         env("ARMADA_MODULE_DIR", "modules/dist"),
 		TaskRetries:       envInt("ARMADA_TASK_RETRIES", 2),
@@ -86,12 +99,13 @@ type Agent struct {
 	JoinToken         string // reusable join key (zero-touch onboarding)
 	MachineID         string // override the auto-derived machine id (cloned images/containers)
 	FQDN              string
-	APIKey            string // populated after enrollment
-	StatePath         string // where the agent persists its identity
-	ModuleCacheDir    string // where the agent caches downloaded modules
-	PythonInterpreter string // override Python interpreter for .py modules
-	WireAddr          string // if set, send heartbeats over the binary protocol
-	ProcTitleConfig   string // path to a JSON mapping os/arch -> process name
+	APIKey            string   // populated after enrollment
+	StatePath         string   // where the agent persists its identity
+	ModuleCacheDir    string   // where the agent caches downloaded modules
+	PythonInterpreter string   // override Python interpreter for .py modules
+	WireAddr          string   // if set, send heartbeats over the binary protocol
+	ProcTitleConfig   string   // path to a JSON mapping os/arch -> process name
+	ModulePubKeys     []string // trusted module-signing keys; when set, modules must be signed
 	HeartbeatInterval time.Duration
 	InventoryInterval time.Duration
 	TaskPollInterval  time.Duration
@@ -110,10 +124,26 @@ func LoadAgent() Agent {
 		PythonInterpreter: os.Getenv("ARMADA_PYTHON"),
 		WireAddr:          os.Getenv("ARMADA_WIRE_ADDR"),
 		ProcTitleConfig:   os.Getenv("ARMADA_PROCTITLE_CONFIG"),
+		ModulePubKeys:     splitNonEmpty(os.Getenv("ARMADA_MODULE_PUBKEYS")),
 		HeartbeatInterval: envDuration("ARMADA_HEARTBEAT_INTERVAL", 60*time.Second),
 		InventoryInterval: envDuration("ARMADA_INVENTORY_INTERVAL", 30*time.Minute),
 		TaskPollInterval:  envDuration("ARMADA_TASK_POLL_INTERVAL", 10*time.Second),
 	}
+}
+
+// splitNonEmpty splits a comma-separated env value, trimming spaces and
+// dropping empty entries.
+func splitNonEmpty(s string) []string {
+	if s == "" {
+		return nil
+	}
+	var out []string
+	for _, part := range strings.Split(s, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 func env(key, def string) string {

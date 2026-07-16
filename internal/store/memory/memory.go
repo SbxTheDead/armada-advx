@@ -41,6 +41,11 @@ type DB struct {
 	Identities *IdentityStore
 	Telemetry  *TelemetryStore
 	Work       *WorkStore
+
+	// core is the shared data backing every adapter. It is exposed to the
+	// snapshot persistence layer (persist.go) so the whole store can be
+	// serialized and restored as one consistent unit.
+	core *core
 }
 
 // New constructs an initialised in-memory DB.
@@ -61,6 +66,7 @@ func New() *DB {
 		Identities: &IdentityStore{c},
 		Telemetry:  &TelemetryStore{c},
 		Work:       &WorkStore{c},
+		core:       c,
 	}
 }
 

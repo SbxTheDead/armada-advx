@@ -40,11 +40,25 @@ func main() {
 func run(log *slog.Logger) error {
 	cfg := config.LoadServer()
 
-	// Persistence. The in-memory store is the default dev backend; production
-	// swaps in the PostgreSQL adapter behind the same interfaces.
+	// Persistence. The in-memory store is the default backend; production may
+	// swap in the PostgreSQL adapter behind the same interfaces. Set
+	// ARMADA_STATE_FILE to keep the RAM store durable across restarts/reboots:
+	// state is served from memory but snapshotted to that file and reloaded on
+	// boot, so the fleet survives a reboot without giving up RAM speed.
 	db := memory.New()
 	if cfg.DatabaseURL != "" {
 		log.Warn("ARMADA_DATABASE_URL set but the PostgreSQL adapter is not yet wired; using in-memory store")
+	}
+
+	var snapshotter *memory.Snapshotter
+	if cfg.StateFile != "" {
+		snapshotter = memory.NewSnapshotter(db, cfg.StateFile, cfg.SnapshotInterval, log)
+		if err := snapshotter.Load(); err != nil {
+			return fmt.Errorf("load persisted state: %w", err)
+		}
+		log.Info("durable state enabled", "path", cfg.StateFile, "snapshot_interval", cfg.SnapshotInterval)
+	} else {
+		log.Warn("no ARMADA_STATE_FILE set; fleet state is in-memory only and is lost on restart")
 	}
 
 	// Push hub: wakes agents the instant a task is created (SSE). Zero-dep,
@@ -82,6 +96,13 @@ func run(log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// Background snapshotter: periodic durable flushes while running. The final
+	// flush happens explicitly in the shutdown path below so it is deterministic
+	// (after connections drain) rather than racing this goroutine.
+	if snapshotter != nil {
+		go snapshotter.Run(ctx)
+	}
+
 	// Optional custom binary protocol listener for the high-frequency agent
 	// channel (auth + heartbeat), alongside REST.
 	if cfg.WireAddr != "" {
@@ -107,12 +128,25 @@ func run(log *slog.Logger) error {
 
 	select {
 	case err := <-errCh:
+		if snapshotter != nil {
+			if _, ferr := snapshotter.Flush(); ferr != nil {
+				log.Error("final state flush failed", "err", ferr)
+			}
+		}
 		return err
 	case <-ctx.Done():
 		log.Info("shutdown signal received, draining connections")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		return httpServer.Shutdown(shutdownCtx)
+		err := httpServer.Shutdown(shutdownCtx)
+		if snapshotter != nil {
+			if _, ferr := snapshotter.Flush(); ferr != nil {
+				log.Error("final state flush failed", "path", cfg.StateFile, "err", ferr)
+			} else {
+				log.Info("fleet state persisted", "path", cfg.StateFile)
+			}
+		}
+		return err
 	}
 }
 
