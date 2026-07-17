@@ -115,25 +115,16 @@ func TestJoinWithToken_RevokedAndCapEnforced(t *testing.T) {
 		t.Fatal("expected max-uses cap to reject the second join")
 	}
 
-	// Revocation blocks a fresh key too.
-	key2, _, _ := f.CreateJoinToken(ctx, service.NewJoinTokenInput{})
-	if err := f.RevokeJoinToken(ctx, mustTokenID(t, f, key2)); err != nil {
+	// Revocation blocks a fresh key too. Use the ID returned by CreateJoinToken
+	// directly: looking it up via ListJoinTokens and taking the "last" one is
+	// non-deterministic here, since the fixed test clock stamps both tokens with
+	// the same CreatedAt and the store's sort is not stable across that tie.
+	key2, tok2, _ := f.CreateJoinToken(ctx, service.NewJoinTokenInput{})
+	if err := f.RevokeJoinToken(ctx, tok2.ID); err != nil {
 		t.Fatalf("revoke: %v", err)
 	}
 	if _, err := f.JoinWithToken(ctx, key2, domain.DeviceFacts{MachineID: "m3"}); err == nil {
 		t.Fatal("expected revoked key to be rejected")
 	}
 	_ = tok
-}
-
-// mustTokenID finds a join token's ID by listing (tests don't get it from the
-// plaintext-returning create path directly here).
-func mustTokenID(t *testing.T, f *service.Fleet, plaintext string) string {
-	t.Helper()
-	toks, _ := f.ListJoinTokens(context.Background())
-	// The most recently created token is the last in creation order.
-	if len(toks) == 0 {
-		t.Fatal("no tokens")
-	}
-	return toks[len(toks)-1].ID
 }
