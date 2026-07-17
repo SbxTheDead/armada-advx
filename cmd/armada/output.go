@@ -8,6 +8,8 @@ import (
 	"os"
 	"strings"
 	"text/tabwriter"
+
+	"github.com/SbxTheDead/armada/internal/banner"
 )
 
 // printJSON writes an indented copy of raw to stdout. Invalid JSON is written
@@ -204,6 +206,9 @@ func dash(s string) string {
 }
 
 func usage(w io.Writer) {
+	if f, ok := w.(*os.File); ok {
+		banner.Show(f, "operator console")
+	}
 	fmt.Fprint(w, `armada — operator CLI for the Armada control plane
 
 Usage:

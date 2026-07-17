@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/SbxTheDead/armada/internal/banner"
 	"github.com/SbxTheDead/armada/internal/config"
 	"github.com/SbxTheDead/armada/internal/dispatch"
 	"github.com/SbxTheDead/armada/internal/domain"
@@ -31,6 +32,10 @@ import (
 )
 
 func main() {
+	// Evil startup banner on stderr, so stdout stays pure JSON logs. Operator-
+	// facing only; the agent never prints this.
+	banner.Show(os.Stderr, "control plane")
+
 	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(log)
 
