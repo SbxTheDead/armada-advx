@@ -41,6 +41,33 @@ func TestJoinOpen_EnrollsWithoutKey(t *testing.T) {
 	}
 }
 
+// Two DISTINCT machines that share a hostname (and thus FQDN) must enroll as two
+// separate systems. Regression test: findDeviceSystem used to fall back to FQDN
+// even when a machine id was present, so the second host was silently collapsed
+// into the first's system instead of getting its own.
+func TestJoinOpen_DistinctMachinesSameHostname(t *testing.T) {
+	f := openFleet(t)
+	a, err := f.JoinOpen(context.Background(), domain.DeviceFacts{
+		MachineID: "m-a", Hostname: "localhost", FQDN: "localhost", OS: "linux", Arch: "amd64",
+	})
+	if err != nil {
+		t.Fatalf("first JoinOpen: %v", err)
+	}
+	b, err := f.JoinOpen(context.Background(), domain.DeviceFacts{
+		MachineID: "m-b", Hostname: "localhost", FQDN: "localhost", OS: "linux", Arch: "amd64",
+	})
+	if err != nil {
+		t.Fatalf("second JoinOpen (same hostname, different machine): %v", err)
+	}
+	if a.System.ID == b.System.ID {
+		t.Fatalf("two distinct machines collapsed into one system %q", a.System.ID)
+	}
+	// And each credential must resolve to its own system.
+	if id, err := f.AuthenticateAgent(context.Background(), b.APIKey); err != nil || id.SystemID != b.System.ID {
+		t.Fatalf("second machine's key did not resolve to its own system: %v", err)
+	}
+}
+
 // Re-enrolling the same machine dedupes to one system, exactly like a keyed join.
 func TestJoinOpen_DedupesByMachineID(t *testing.T) {
 	f := openFleet(t)

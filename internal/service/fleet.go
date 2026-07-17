@@ -272,13 +272,17 @@ func (f *Fleet) enrollDevice(ctx context.Context, tok *domain.JoinToken, facts d
 	return &JoinResult{System: sys, APIKey: apiKey}, nil
 }
 
-// findDeviceSystem resolves a joining device to an existing system, preferring
-// the stable machine id and falling back to FQDN.
+// findDeviceSystem resolves a joining device to an existing system. The machine
+// id is the device's stable, authoritative identity: when the device presents
+// one it is the SOLE match key — a hit re-attaches, a miss means a genuinely new
+// machine. We deliberately do not fall back to FQDN in that case, because a
+// hostname is not unique across a fleet: two distinct hosts that happen to share
+// one (cloned templates, NAT'd networks, the ubiquitous "localhost") would
+// otherwise be collapsed into a single system. FQDN is used as a dedupe key only
+// for a device that reports no machine id at all.
 func (f *Fleet) findDeviceSystem(ctx context.Context, facts domain.DeviceFacts) (*domain.System, error) {
 	if facts.MachineID != "" {
-		if sys, err := f.systems.GetByMachineID(ctx, facts.MachineID); err == nil {
-			return sys, nil
-		}
+		return f.systems.GetByMachineID(ctx, facts.MachineID)
 	}
 	if facts.FQDN != "" {
 		return f.systems.GetByFQDN(ctx, facts.FQDN)

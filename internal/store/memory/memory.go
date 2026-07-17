@@ -78,11 +78,12 @@ var _ store.SystemStore = (*SystemStore)(nil)
 func (s *SystemStore) Create(ctx context.Context, sys *domain.System) error {
 	s.c.mu.Lock()
 	defer s.c.mu.Unlock()
-	for _, existing := range s.c.systems {
-		if strings.EqualFold(existing.FQDN, sys.FQDN) {
-			return domain.ErrAlreadyExists
-		}
-	}
+	// Create does not reject on FQDN. A device's identity is its machine id, which
+	// the enrollment layer resolves (dedupe or create) before Create is ever
+	// reached; the FQDN is only a weak, non-unique hint — distinct hosts can share
+	// a hostname, and many report none at all. An FQDN-uniqueness guard here used
+	// to block same-hostname machines and every second FQDN-less device (an empty
+	// FQDN matched an empty FQDN) from enrolling at all.
 	cp := *sys
 	s.c.systems[sys.ID] = &cp
 	return nil
