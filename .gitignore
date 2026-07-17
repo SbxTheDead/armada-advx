@@ -21,3 +21,7 @@ armada-agent.json
 
 # Env files
 .env
+
+# Python bytecode (from example/demo runs)
+__pycache__/
+*.pyc
