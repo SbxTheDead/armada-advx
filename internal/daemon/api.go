@@ -1,9 +1,12 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"time"
+
+	"github.com/SbxTheDead/armada/internal/brain"
 )
 
 // API is the daemon's local control surface. It is bound to loopback only: the
@@ -12,13 +15,14 @@ import (
 type API struct {
 	store   *Store
 	runner  *Runner
+	brain   *brain.Brain // may be nil when no model is configured
 	version string
 	started time.Time
 }
 
-// NewAPI builds the local HTTP handler.
-func NewAPI(store *Store, runner *Runner, version string, started time.Time) *API {
-	return &API{store: store, runner: runner, version: version, started: started}
+// NewAPI builds the local HTTP handler. brain may be nil.
+func NewAPI(store *Store, runner *Runner, b *brain.Brain, version string, started time.Time) *API {
+	return &API{store: store, runner: runner, brain: b, version: version, started: started}
 }
 
 // Handler returns the routed http.Handler.
@@ -29,16 +33,18 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/tasks", a.handleCreate)
 	mux.HandleFunc("GET /v1/tasks/{id}", a.handleGet)
 	mux.HandleFunc("DELETE /v1/tasks/{id}", a.handleDelete)
+	mux.HandleFunc("POST /v1/plan", a.handlePlan)
 	return mux
 }
 
 // Status is the daemon's at-a-glance health, for `armada status` and the TUI.
 type Status struct {
-	Version   string         `json:"version"`
-	StartedAt time.Time      `json:"started_at"`
-	Uptime    string         `json:"uptime"`
-	Tasks     int            `json:"tasks"`
-	ByState   map[State]int  `json:"by_state"`
+	Version   string        `json:"version"`
+	StartedAt time.Time     `json:"started_at"`
+	Uptime    string        `json:"uptime"`
+	Brain     string        `json:"brain"`
+	Tasks     int           `json:"tasks"`
+	ByState   map[State]int `json:"by_state"`
 }
 
 func (a *API) handleStatus(w http.ResponseWriter, _ *http.Request) {
@@ -51,9 +57,47 @@ func (a *API) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		Version:   a.version,
 		StartedAt: a.started,
 		Uptime:    time.Since(a.started).Round(time.Second).String(),
+		Brain:     a.brain.Provider(),
 		Tasks:     len(tasks),
 		ByState:   by,
 	})
+}
+
+// handlePlan turns a plain-language goal into a task via the brain, then stores
+// and starts it — "tell the daemon what you want in words."
+func (a *API) handlePlan(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Goal string `json:"goal"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Goal == "" {
+		writeErr(w, http.StatusBadRequest, "a goal is required")
+		return
+	}
+	planned, err := a.brain.Plan(context.Background(), req.Goal)
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	t := &Task{
+		Name:     planned.Name,
+		Kind:     Kind(planned.Kind),
+		Runtime:  Runtime(planned.Runtime),
+		Body:     planned.Body,
+		Interval: time.Duration(planned.IntervalSeconds) * time.Second,
+	}
+	if t.Kind == "" {
+		t.Kind = KindService
+	}
+	if t.Runtime == "" {
+		t.Runtime = RuntimeCommand
+	}
+	created, err := a.store.Add(t)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	a.runner.Sync()
+	writeJSON(w, http.StatusCreated, created)
 }
 
 func (a *API) handleList(w http.ResponseWriter, _ *http.Request) {

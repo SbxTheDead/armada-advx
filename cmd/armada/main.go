@@ -40,6 +40,8 @@ func main() {
 		err = runDaemon()
 	case "add":
 		err = runAdd(args)
+	case "do":
+		err = runDo(args)
 	case "ls", "list":
 		err = runList()
 	case "status":
@@ -66,6 +68,7 @@ func usage() {
 
 Usage:
   armada daemon                          run the daemon (keep this alive; a service unit does that for you)
+  armada do <goal in plain words>        let the daemon's brain turn a request into a task and run it
   armada add [flags] <body>              declare work for the daemon to keep running or run on a schedule
   armada ls                              list tasks and their live state
   armada status                          daemon health at a glance
@@ -154,6 +157,20 @@ func runAdd(args []string) error {
 	return nil
 }
 
+func runDo(args []string) error {
+	goal := strings.TrimSpace(strings.Join(args, " "))
+	if goal == "" {
+		return fmt.Errorf("usage: armada do <what you want, in plain words>")
+	}
+	var created daemon.Task
+	if err := call(http.MethodPost, "/v1/plan", map[string]string{"goal": goal}, &created); err != nil {
+		return err
+	}
+	fmt.Printf("the daemon understood that as:\n  %s  (%s/%s)\n  %s\n",
+		created.Name, created.Kind, created.Runtime, created.Body)
+	return nil
+}
+
 func runList() error {
 	var tasks []daemon.Task
 	if err := call(http.MethodGet, "/v1/tasks", nil, &tasks); err != nil {
@@ -177,7 +194,7 @@ func runStatus() error {
 	if err := call(http.MethodGet, "/v1/status", nil, &s); err != nil {
 		return err
 	}
-	fmt.Printf("armada %s — up %s, %d task(s)\n", s.Version, s.Uptime, s.Tasks)
+	fmt.Printf("armada %s — up %s, %d task(s), brain: %s\n", s.Version, s.Uptime, s.Tasks, s.Brain)
 	for state, n := range s.ByState {
 		fmt.Printf("  %-8s %d\n", state, n)
 	}

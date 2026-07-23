@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/SbxTheDead/armada/internal/brain"
 )
 
 // Config configures a daemon instance. Every field has a sane default so the
@@ -55,7 +57,15 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 	runner.Start(ctx)
 	defer runner.StopAll()
 
-	api := NewAPI(store, runner, cfg.Version, time.Now().UTC())
+	// The brain is optional: no model configured means add/ls/rm still work, only
+	// the plain-language `armada do` needs it.
+	b, err := brain.FromEnv()
+	if err != nil {
+		log.Warn("brain disabled", "err", err)
+	}
+	log.Info("brain", "provider", b.Provider())
+
+	api := NewAPI(store, runner, b, cfg.Version, time.Now().UTC())
 	srv := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           api.Handler(),
