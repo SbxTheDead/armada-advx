@@ -1,0 +1,30 @@
+# systemd unit for the Armada personal daemon.
+#
+# deploy/install.sh fills in the User and paths and installs this for you. It
+# runs `armada daemon` as your user, keeps it alive across crashes, and starts it
+# on every boot — so the machine on your desk is always awake and always yours.
+[Unit]
+Description=Armada personal daemon
+Documentation=https://github.com/SbxTheDead/armada
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__USER__
+# Where your data lives — your tasks, on your disk, and nowhere else.
+Environment=ARMADA_STATE_FILE=__HOME__/.armada/tasks.json
+# Loopback only: the daemon answers to you, on this machine, and to nothing else.
+Environment=ARMADA_ADDR=127.0.0.1:8099
+# Brain: local-first. Point this at a small model once Ollama is installed.
+Environment=ARMADA_BRAIN=ollama
+Environment=ARMADA_BRAIN_MODEL=llama3.2:3b
+ExecStart=/usr/local/bin/armada daemon
+Restart=always
+RestartSec=3
+# Modest hardening — it is a personal service, not a network daemon.
+NoNewPrivileges=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target
