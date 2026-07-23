@@ -1,67 +1,260 @@
-// Command armada is the operator command-line client for the fleet-management
-// control plane. Everything it does is a thin, transparent call to the same
-// REST API documented in the README — it holds no state of its own beyond the
-// connection settings it reads from flags, the environment, or ~/.armada.
+// Command armada is the personal always-on daemon and its local client in one
+// binary. `armada daemon` runs the daemon — the process that lives on your
+// machine, owns your data, keeps your services alive, and runs scheduled work
+// while you are away. Every other subcommand is a thin client that talks to it
+// over loopback.
 //
-// Configuration precedence (highest first):
-//
-//	--url / --token / --insecure flags
-//	ARMADA_URL / ARMADA_TOKEN / ARMADA_INSECURE environment variables
-//	~/.armada  (KEY=VALUE lines, e.g. ARMADA_URL=https://host  ARMADA_TOKEN=secret)
-//
-// The token is the operator bearer token the server checks against
-// ARMADA_OPERATOR_TOKEN; every operator route requires it.
+// There is no control plane, no account, and no cloud. The daemon answers only
+// to you, only on this machine.
 package main
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
 	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"text/tabwriter"
+	"time"
+
+	"github.com/SbxTheDead/armada/internal/daemon"
 )
 
-// version is overridden at build time via -ldflags "-X main.version=...".
 var version = "dev"
 
 func main() {
-	if err := run(os.Args[1:]); err != nil {
+	if len(os.Args) < 2 {
+		usage()
+		os.Exit(2)
+	}
+	cmd, args := os.Args[1], os.Args[2:]
+	var err error
+	switch cmd {
+	case "daemon":
+		err = runDaemon()
+	case "add":
+		err = runAdd(args)
+	case "ls", "list":
+		err = runList()
+	case "status":
+		err = runStatus()
+	case "logs":
+		err = runLogs(args)
+	case "rm", "remove":
+		err = runRemove(args)
+	case "help", "-h", "--help":
+		usage()
+	default:
+		fmt.Fprintf(os.Stderr, "armada: unknown command %q\n", cmd)
+		usage()
+		os.Exit(2)
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "armada: "+err.Error())
 		os.Exit(1)
 	}
 }
 
-func run(argv []string) error {
-	// Pull global connection flags out of the argument list wherever they appear,
-	// so both "armada --url X systems" and "armada systems --url X" work.
-	opts, rest, err := parseGlobals(argv)
-	if err != nil {
+func usage() {
+	fmt.Print(`armada — your personal always-on daemon
+
+Usage:
+  armada daemon                          run the daemon (keep this alive; a service unit does that for you)
+  armada add [flags] <body>              declare work for the daemon to keep running or run on a schedule
+  armada ls                              list tasks and their live state
+  armada status                          daemon health at a glance
+  armada logs <id>                       show a task's most recent output
+  armada rm <id>                         remove a task
+
+add flags:
+  --name NAME          human label (default: the body)
+  --kind KIND          service (keep alive, default) | scheduled (run on an interval)
+  --runtime RUNTIME    command (shell, default) | python (inline source) | binary (a path)
+  --every DURATION     for --kind scheduled: e.g. 30m, 6h, 24h
+  --arg VALUE          append an argument (repeatable)
+
+Environment:
+  ARMADA_ADDR          daemon loopback address (default 127.0.0.1:8099)
+  ARMADA_STATE_FILE    task state file (default ~/.armada/tasks.json)
+  ARMADA_PYTHON        python interpreter for python-runtime tasks
+`)
+}
+
+func addr() string {
+	if a := os.Getenv("ARMADA_ADDR"); a != "" {
+		return a
+	}
+	return "127.0.0.1:8099"
+}
+
+// --- daemon ---
+
+func runDaemon() error {
+	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return daemon.Run(ctx, daemon.Config{
+		Addr:              addr(),
+		StatePath:         os.Getenv("ARMADA_STATE_FILE"),
+		PythonInterpreter: os.Getenv("ARMADA_PYTHON"),
+		Version:           version,
+	}, log)
+}
+
+// --- client commands ---
+
+func runAdd(args []string) error {
+	t := daemon.Task{Kind: daemon.KindService, Runtime: daemon.RuntimeCommand}
+	var every string
+	var body []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		next := func() string { i++; return args[i] }
+		switch a {
+		case "--name":
+			t.Name = next()
+		case "--kind":
+			t.Kind = daemon.Kind(next())
+		case "--runtime":
+			t.Runtime = daemon.Runtime(next())
+		case "--every":
+			every = next()
+		case "--arg":
+			t.Args = append(t.Args, next())
+		default:
+			body = append(body, a)
+		}
+	}
+	t.Body = strings.Join(body, " ")
+	if t.Body == "" {
+		return fmt.Errorf("nothing to run: give a command, script, or path")
+	}
+	if t.Name == "" {
+		t.Name = t.Body
+	}
+	if every != "" {
+		d, err := time.ParseDuration(every)
+		if err != nil {
+			return fmt.Errorf("bad --every %q: %w", every, err)
+		}
+		t.Interval = d
+		t.Kind = daemon.KindScheduled
+	}
+	var created daemon.Task
+	if err := call(http.MethodPost, "/v1/tasks", t, &created); err != nil {
 		return err
 	}
+	fmt.Printf("added %s  %s (%s/%s)\n", created.ID, created.Name, created.Kind, created.Runtime)
+	return nil
+}
 
-	cmd := "help"
-	if len(rest) > 0 {
-		cmd, rest = rest[0], rest[1:]
+func runList() error {
+	var tasks []daemon.Task
+	if err := call(http.MethodGet, "/v1/tasks", nil, &tasks); err != nil {
+		return err
 	}
-
-	switch cmd {
-	case "help", "-h", "--help":
-		usage(os.Stdout)
+	if len(tasks) == 0 {
+		fmt.Println("no tasks yet — try: armada add --name hello 'echo hi'")
 		return nil
-	case "version", "-v", "--version":
-		fmt.Println("armada " + version)
+	}
+	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(tw, "ID\tNAME\tKIND\tRUNTIME\tSTATE\tRUNS\tLAST EXIT")
+	for _, t := range tasks {
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%d\n",
+			t.ID, truncate(t.Name, 32), t.Kind, t.Runtime, t.State, t.Runs, t.LastExit)
+	}
+	return tw.Flush()
+}
+
+func runStatus() error {
+	var s daemon.Status
+	if err := call(http.MethodGet, "/v1/status", nil, &s); err != nil {
+		return err
+	}
+	fmt.Printf("armada %s — up %s, %d task(s)\n", s.Version, s.Uptime, s.Tasks)
+	for state, n := range s.ByState {
+		fmt.Printf("  %-8s %d\n", state, n)
+	}
+	return nil
+}
+
+func runLogs(args []string) error {
+	if len(args) < 1 {
+		return fmt.Errorf("usage: armada logs <id>")
+	}
+	var t daemon.Task
+	if err := call(http.MethodGet, "/v1/tasks/"+args[0], nil, &t); err != nil {
+		return err
+	}
+	if t.Output == "" {
+		fmt.Println("(no output yet)")
 		return nil
 	}
+	fmt.Print(t.Output)
+	if !strings.HasSuffix(t.Output, "\n") {
+		fmt.Println()
+	}
+	return nil
+}
 
-	cfg, err := resolveConfig(opts)
+func runRemove(args []string) error {
+	if len(args) < 1 {
+		return fmt.Errorf("usage: armada rm <id>")
+	}
+	if err := call(http.MethodDelete, "/v1/tasks/"+args[0], nil, nil); err != nil {
+		return err
+	}
+	fmt.Printf("removed %s\n", args[0])
+	return nil
+}
+
+// --- local API client ---
+
+func call(method, path string, body, out any) error {
+	var reqBody io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		reqBody = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, "http://"+addr()+path, reqBody)
 	if err != nil {
 		return err
 	}
-	client, err := newClient(cfg)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return err
+		return fmt.Errorf("cannot reach the daemon at %s — is it running? (armada daemon)", addr())
 	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		var e struct {
+			Error string `json:"error"`
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = json.Unmarshal(b, &e)
+		if e.Error != "" {
+			return fmt.Errorf("%s", e.Error)
+		}
+		return fmt.Errorf("daemon returned %s", resp.Status)
+	}
+	if out != nil {
+		return json.NewDecoder(resp.Body).Decode(out)
+	}
+	return nil
+}
 
-	h, ok := commands[cmd]
-	if !ok {
-		return fmt.Errorf("unknown command %q; run 'armada help'", cmd)
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
 	}
-	return h(client, cfg, rest)
+	return s[:n-1] + "…"
 }
