@@ -32,8 +32,7 @@ import (
 )
 
 func main() {
-	// Evil startup banner on stderr, so stdout stays pure JSON logs. Operator-
-	// facing only; the agent never prints this.
+	// Startup banner on stderr, so stdout stays pure JSON logs.
 	banner.Show(os.Stderr, "control plane")
 
 	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -107,7 +106,6 @@ func run(log *slog.Logger) error {
 		OperatorToken:     os.Getenv("ARMADA_OPERATOR_TOKEN"),
 		AgentDistDir:      cfg.AgentDistDir,
 		ModuleDir:         cfg.ModuleDir,
-		ProcTitleConfig:   cfg.ProcTitleConfig,
 		AutoDeployConfig:  cfg.AutoDeployConfig,
 		JoinWebhookURL:    cfg.JoinWebhookURL,
 		Events:            hub,

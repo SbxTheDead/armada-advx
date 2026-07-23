@@ -2,45 +2,37 @@ package httpapi
 
 import "strings"
 
-// Default process/binary names when no proctitle config matches a target. The
-// display title (Linux argv[0]/comm) may contain spaces; the binary name is the
-// filesystem-safe form macOS/Windows show in their process viewers.
-const (
-	defaultProcTitle = "MANAGEMENT AGENT"
-	defaultBinName   = "management-agent"
-)
+// binName is the agent's installed filename. It is honest and stable — the
+// agent presents itself as exactly what it is, with no per-target disguise.
+const binName = "armada-agent"
 
 // renderInstallScript produces the POSIX installer served at GET /manage.
 //
 // The script:
 //  1. detects OS (uname -s) and CPU arch (uname -m) and maps them to the
 //     matching agent build — the mapping mirrors goarchByAlias exactly;
-//  2. resolves this device's process name from the per-os/arch table baked in by
-//     the control plane, and downloads that binary to /usr/local/bin/<name>;
+//  2. downloads that binary to /usr/local/bin/armada-agent;
 //  3. installs a service under whichever init system is present (systemd,
-//     OpenRC, or a plain nohup fallback) with the server URL, enrollment token,
-//     and process title baked in;
-//  4. starts it. The agent renames itself to the resolved title in htop/ps.
+//     OpenRC, or a plain nohup fallback) with the server URL and enrollment
+//     token baked in;
+//  4. starts it.
 //
 // serverURL and token are injected server-side. token may be empty, in which
-// case the script expects ARMADA_ENROLL_TOKEN in the environment. procCase is a
-// server-rendered shell `case` that sets PROC_NAME and BIN_NAME from GOOS/GOARCH.
-func renderInstallScript(serverURL, token, join, procCase string) string {
+// case the script expects ARMADA_ENROLL_TOKEN in the environment.
+func renderInstallScript(serverURL, token, join string) string {
 	r := strings.NewReplacer(
 		"__SERVER__", shellQuote(serverURL),
 		"__TOKEN__", shellQuote(token),
 		"__JOIN__", shellQuote(join),
-		"__PROCNAME_CASE__", procCase,
 	)
 	return r.Replace(installShTemplate)
 }
 
-func renderInstallPowerShell(serverURL, token, join, procSwitch string) string {
+func renderInstallPowerShell(serverURL, token, join string) string {
 	r := strings.NewReplacer(
 		"__SERVER__", psQuote(serverURL),
 		"__TOKEN__", psQuote(token),
 		"__JOIN__", psQuote(join),
-		"__PROCNAME_SWITCH__", procSwitch,
 	)
 	return r.Replace(installPs1Template)
 }
@@ -102,13 +94,10 @@ case "$ARCH" in
   *) die "unsupported arch: $ARCH" ;;
 esac
 
-# --- resolve this device's process name (organized per os/arch by the operator) ---
-PROC_NAME='MANAGEMENT AGENT'
-BIN_NAME='management-agent'
-__PROCNAME_CASE__
+BIN_NAME='armada-agent'
 BIN_PATH="/usr/local/bin/${BIN_NAME}"
 
-log "detected ${GOOS}/${GOARCH}; installing as '${PROC_NAME}' from ${SERVER}"
+log "detected ${GOOS}/${GOARCH}; installing ${BIN_NAME} from ${SERVER}"
 
 # --- download ---
 URL="${SERVER}/manage/bin/${GOOS}/${GOARCH}"
@@ -142,7 +131,6 @@ Type=simple
 Environment=ARMADA_SERVER_URL=${SERVER}
 Environment=ARMADA_JOIN_TOKEN=${JOIN}
 Environment=ARMADA_ENROLL_TOKEN=${TOKEN}
-Environment=ARMADA_PROCTITLE=${PROC_NAME}
 Environment=ARMADA_AGENT_STATE=/var/lib/armada/agent.json
 ExecStartPre=/bin/mkdir -p /var/lib/armada
 ExecStart=${BIN_PATH}
@@ -173,7 +161,6 @@ RC
 export ARMADA_SERVER_URL=${SERVER}
 export ARMADA_JOIN_TOKEN=${JOIN}
 export ARMADA_ENROLL_TOKEN=${TOKEN}
-export ARMADA_PROCTITLE=${PROC_NAME}
 export ARMADA_AGENT_STATE=/var/lib/armada/agent.json
 CONF
   $SUDO mkdir -p /var/lib/armada
@@ -186,7 +173,7 @@ else
   log "no systemd/OpenRC found; starting in the background via nohup"
   $SUDO mkdir -p /var/lib/armada
   ARMADA_SERVER_URL="${SERVER}" ARMADA_JOIN_TOKEN="${JOIN}" ARMADA_ENROLL_TOKEN="${TOKEN}" \
-    ARMADA_PROCTITLE="${PROC_NAME}" ARMADA_AGENT_STATE=/var/lib/armada/agent.json \
+    ARMADA_AGENT_STATE=/var/lib/armada/agent.json \
     $SUDO -E nohup "${BIN_PATH}" >/var/log/${BIN_NAME}.log 2>&1 &
   log "started (see /var/log/${BIN_NAME}.log)"
 fi
@@ -214,12 +201,7 @@ switch ($env:PROCESSOR_ARCHITECTURE) {
   default { throw "unsupported arch: $($env:PROCESSOR_ARCHITECTURE)" }
 }
 
-# Resolve this device's process name (what Task Manager shows = the .exe name),
-# organized per arch by the operator. Windows has no runtime rename, so the name
-# is applied by installing the binary under it.
-$ProcName = 'MANAGEMENT AGENT'
-$BinName  = 'management-agent'
-__PROCNAME_SWITCH__
+$BinName  = 'armada-agent'
 
 $InstallDir = Join-Path $env:ProgramData 'Armada'
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
@@ -237,7 +219,6 @@ Invoke-WebRequest -UseBasicParsing -Uri "$Server/manage/bin/windows/$Arch" -OutF
 set ARMADA_SERVER_URL=$Server
 set ARMADA_JOIN_TOKEN=$Join
 set ARMADA_ENROLL_TOKEN=$Token
-set ARMADA_PROCTITLE=$ProcName
 set ARMADA_AGENT_STATE=$StatePath
 "$BinPath"
 "@ | Set-Content -Path $Wrapper -Encoding ASCII

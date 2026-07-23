@@ -21,12 +21,6 @@ import (
 	"github.com/SbxTheDead/armada/internal/wire"
 )
 
-// ProcTitle is the name the agent presents to process viewers (htop, ps, top)
-// on Linux. Overridable at build time with:
-//
-//	go build -ldflags "-X github.com/SbxTheDead/armada/internal/agent.ProcTitle=..."
-var ProcTitle = "MANAGEMENT AGENT"
-
 // state is the small piece of identity the agent persists between runs so it
 // need not re-enroll every restart.
 //
@@ -48,11 +42,6 @@ type state struct {
 // Run boots the agent: ensure enrollment, then loop sending heartbeats and
 // periodic inventory until the context is cancelled.
 func Run(ctx context.Context, cfg config.Agent, log *slog.Logger, version string) error {
-	// Present a stable, recognizable name to process viewers (htop/ps/top).
-	// An explicit ARMADA_PROCTITLE (baked in by the installer) wins; otherwise a
-	// local JSON config can organize the name per OS/arch; otherwise the default.
-	setProcTitle(resolveProcTitle(cfg.ProcTitle, cfg.ProcTitleConfig, ProcTitle))
-
 	// Bootstrap TLS: trust anchor from config (or the host roots) with no client
 	// certificate yet — enough to verify the control plane while joining.
 	bootstrapTLS, err := bootstrapTLSConfig(cfg)

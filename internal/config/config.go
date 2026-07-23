@@ -39,11 +39,6 @@ type Server struct {
 	// serves to agents to run as services.
 	ModuleDir string
 
-	// ProcTitleConfig is a JSON file mapping os/arch -> agent process name. The
-	// control plane bakes the resolved name into each /manage installer, so a
-	// device shows that name in its process viewer (Task Manager / ps / htop).
-	ProcTitleConfig string
-
 	// AutoDeployConfig is a JSON modules manifest. When it enables auto-deploy,
 	// the control plane keeps a deployment running for each listed module on
 	// every matching device — no manual `deploy` and new devices get it too.
@@ -110,7 +105,6 @@ func LoadServer() Server {
 		SnapshotInterval:   envDuration("ARMADA_SNAPSHOT_INTERVAL", 5*time.Second),
 		AgentDistDir:       env("ARMADA_AGENT_DIST_DIR", "bin/agents"),
 		ModuleDir:          env("ARMADA_MODULE_DIR", "modules/dist"),
-		ProcTitleConfig:    os.Getenv("ARMADA_PROCTITLE_CONFIG"),
 		AutoDeployConfig:   os.Getenv("ARMADA_AUTODEPLOY_CONFIG"),
 		AutoDeployInterval: envDuration("ARMADA_AUTODEPLOY_INTERVAL", 20*time.Second),
 		JoinWebhookURL:     os.Getenv("ARMADA_JOIN_WEBHOOK"),
@@ -162,8 +156,6 @@ type Agent struct {
 	ModuleCacheDir    string // where the agent caches downloaded modules
 	PythonInterpreter string // override Python interpreter for .py modules
 	WireAddr          string // if set, send heartbeats over the binary protocol
-	ProcTitleConfig   string // path to a JSON mapping os/arch -> process name
-	ProcTitle         string // explicit process-title override (wins over the config file)
 
 	// --- Peer relay fallback (opt-in) ---
 	//
@@ -216,8 +208,6 @@ func LoadAgent() Agent {
 		ModuleCacheDir:    env("ARMADA_MODULE_CACHE", "armada-modules"),
 		PythonInterpreter: os.Getenv("ARMADA_PYTHON"),
 		WireAddr:          os.Getenv("ARMADA_WIRE_ADDR"),
-		ProcTitleConfig:   os.Getenv("ARMADA_PROCTITLE_CONFIG"),
-		ProcTitle:         os.Getenv("ARMADA_PROCTITLE"),
 
 		PeerAddr:            os.Getenv("ARMADA_PEER_ADDR"),
 		PeerAdvertise:       os.Getenv("ARMADA_PEER_ADVERTISE"),
