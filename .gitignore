@@ -2,26 +2,9 @@
 /bin/
 coverage.out
 
-# Compiled module artifacts (build sources into modules/dist)
-/modules/dist/*
-!/modules/dist/.gitkeep
-# Agent module cache
-/armada-modules/
-
-# Agent local state (contains the device API key and its mTLS private key)
-armada-agent.json
+# Daemon state (your tasks live here at runtime; never commit them)
 *-state.json
-
-# TLS material — the CA key signs every agent certificate in the fleet; the
-# default location for `armada tls init` / ARMADA_TLS_DIR. Never commit these.
-/tls/
-*.key
-*.crt
-*.pem
+armada-tasks.json
 
 # Env files
 .env
-
-# Python bytecode (from example/demo runs)
-__pycache__/
-*.pyc
