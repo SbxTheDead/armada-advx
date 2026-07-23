@@ -46,6 +46,8 @@ func main() {
 		err = runList()
 	case "status":
 		err = runStatus()
+	case "digest":
+		err = runDigest(args)
 	case "logs":
 		err = runLogs(args)
 	case "rm", "remove":
@@ -71,6 +73,7 @@ Usage:
   armada do <goal in plain words>        let the daemon's brain turn a request into a task and run it
   armada add [flags] <body>              declare work for the daemon to keep running or run on a schedule
   armada ls                              list tasks and their live state
+  armada digest [--since 12h]            what the daemon did while you were away
   armada status                          daemon health at a glance
   armada logs <id>                       show a task's most recent output
   armada rm <id>                         remove a task
@@ -187,6 +190,26 @@ func runList() error {
 			t.ID, truncate(t.Name, 32), t.Kind, t.Runtime, t.State, t.Runs, t.LastExit)
 	}
 	return tw.Flush()
+}
+
+func runDigest(args []string) error {
+	path := "/v1/digest"
+	for i := 0; i < len(args)-1; i++ {
+		if args[i] == "--since" {
+			path += "?since=" + args[i+1]
+		}
+	}
+	var d daemon.Digest
+	if err := call(http.MethodGet, path, nil, &d); err != nil {
+		return err
+	}
+	if d.Summary != "" {
+		fmt.Println(d.Summary)
+		fmt.Println()
+	}
+	fmt.Printf("since %s — %d task(s) active, %d failed\n", d.Since.Local().Format("Mon 15:04"), d.Ran, d.Failed)
+	fmt.Print(d.Raw)
+	return nil
 }
 
 func runStatus() error {

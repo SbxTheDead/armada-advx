@@ -34,6 +34,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/tasks/{id}", a.handleGet)
 	mux.HandleFunc("DELETE /v1/tasks/{id}", a.handleDelete)
 	mux.HandleFunc("POST /v1/plan", a.handlePlan)
+	mux.HandleFunc("GET /v1/digest", a.handleDigest)
 	return mux
 }
 
