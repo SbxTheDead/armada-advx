@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/SbxTheDead/armada/internal/brain"
+	"github.com/SbxTheDead/armada/internal/factory"
 )
 
 // API is the daemon's local control surface. It is bound to loopback only: the
@@ -16,13 +18,20 @@ type API struct {
 	store   *Store
 	runner  *Runner
 	brain   *brain.Brain // may be nil when no model is configured
+	bmo     *bmoQueue
+	factory *factory.Manager
 	version string
 	started time.Time
+
+	digestMu    sync.Mutex
+	digestCache Digest
+	digestAt    time.Time
+	digestSince time.Duration
 }
 
 // NewAPI builds the local HTTP handler. brain may be nil.
-func NewAPI(store *Store, runner *Runner, b *brain.Brain, version string, started time.Time) *API {
-	return &API{store: store, runner: runner, brain: b, version: version, started: started}
+func NewAPI(store *Store, runner *Runner, b *brain.Brain, f *factory.Manager, version string, started time.Time) *API {
+	return &API{store: store, runner: runner, brain: b, bmo: &bmoQueue{}, factory: f, version: version, started: started}
 }
 
 // Handler returns the routed http.Handler.
@@ -35,6 +44,12 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("DELETE /v1/tasks/{id}", a.handleDelete)
 	mux.HandleFunc("POST /v1/plan", a.handlePlan)
 	mux.HandleFunc("GET /v1/digest", a.handleDigest)
+	mux.HandleFunc("POST /v1/bmo", a.handleBmoSend)
+	mux.HandleFunc("GET /v1/bmo/next", a.handleBmoNext)
+	mux.HandleFunc("POST /v1/factory", a.handleFactoryStart)
+	mux.HandleFunc("GET /v1/factory/{id}", a.handleFactoryStatus)
+	mux.HandleFunc("GET /v1/factory/{id}/log", a.handleFactoryLog)
+	mux.HandleFunc("GET /v1/factory/{id}/site/", a.handleFactorySite)
 	return mux
 }
 

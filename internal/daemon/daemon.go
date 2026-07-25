@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/SbxTheDead/armada/internal/brain"
+	"github.com/SbxTheDead/armada/internal/factory"
 )
 
 // Config configures a daemon instance. Every field has a sane default so the
@@ -65,7 +66,11 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 	}
 	log.Info("brain", "provider", b.Provider())
 
-	api := NewAPI(store, runner, b, cfg.Version, time.Now().UTC())
+	// The factory writes and verifies whole sites on its own; its output lives
+	// next to the state file under factory/.
+	factoryMgr := factory.NewManager(filepath.Join(filepath.Dir(cfg.StatePath), "factory"), factory.LLMFromEnv())
+
+	api := NewAPI(store, runner, b, factoryMgr, cfg.Version, time.Now().UTC())
 	srv := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           api.Handler(),

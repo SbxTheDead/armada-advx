@@ -48,6 +48,12 @@ func main() {
 		err = runStatus()
 	case "digest":
 		err = runDigest(args)
+	case "bmo":
+		err = runBmo(args)
+	case "factory":
+		err = runFactory(args)
+	case "factory-status":
+		err = runFactoryStatus(args)
 	case "logs":
 		err = runLogs(args)
 	case "rm", "remove":
@@ -74,6 +80,9 @@ Usage:
   armada add [flags] <body>              declare work for the daemon to keep running or run on a schedule
   armada ls                              list tasks and their live state
   armada digest [--since 12h]            what the daemon did while you were away
+  armada bmo <face|say|open> [arg]       send a command to the BMO board (its face/body)
+  armada factory "<site you want>"       the factory writes, draws, and verifies a site on its own
+  armada factory-status <id>             check on a factory run
   armada status                          daemon health at a glance
   armada logs <id>                       show a task's most recent output
   armada rm <id>                         remove a task
@@ -89,6 +98,12 @@ Environment:
   ARMADA_ADDR          daemon loopback address (default 127.0.0.1:8099)
   ARMADA_STATE_FILE    task state file (default ~/.armada/tasks.json)
   ARMADA_PYTHON        python interpreter for python-runtime tasks
+
+Factory (armada factory):
+  ARMADA_FACTORY_BASE_URL   OpenAI-compatible endpoint (default http://127.0.0.1:11434/v1)
+  ARMADA_FACTORY_API_KEY    API key (default ollama)
+  ARMADA_FACTORY_MODEL      model name (default qwen2.5:0.5b)
+  ARMADA_FACTORY_VISION     1 = the model can critique screenshots
 `)
 }
 
@@ -251,6 +266,88 @@ func runRemove(args []string) error {
 		return err
 	}
 	fmt.Printf("removed %s\n", args[0])
+	return nil
+}
+
+// runBmo queues a command for the BMO board: it polls /v1/bmo/next and acts on
+// what the daemon hands it — "face <state>" drives the face, "say <text>" puts
+// a line on its screen.
+func runBmo(args []string) error {
+	if len(args) < 1 {
+		return fmt.Errorf("usage: armada bmo <face|say> [arg]")
+	}
+	action := args[0]
+	arg := strings.TrimSpace(strings.Join(args[1:], " "))
+	var cmd struct {
+		ID     int64  `json:"id"`
+		Action string `json:"action"`
+		Arg    string `json:"arg"`
+	}
+	if err := call(http.MethodPost, "/v1/bmo", map[string]string{"action": action, "arg": arg}, &cmd); err != nil {
+		return err
+	}
+	fmt.Printf("queued #%d for bmo: %s %s\n", cmd.ID, cmd.Action, cmd.Arg)
+	return nil
+}
+
+// factoryRun mirrors the daemon's factory run status for the CLI.
+type factoryRun struct {
+	ID         string `json:"id"`
+	Goal       string `json:"goal"`
+	State      string `json:"state"`
+	Iterations []struct {
+		N         int      `json:"n"`
+		Issues    []string `json:"issues"`
+		Artifacts []string `json:"artifacts"`
+	} `json:"iterations"`
+	Artifacts []string `json:"artifacts"`
+	OK        bool     `json:"ok"`
+	Err       string   `json:"error"`
+}
+
+// runFactory hands the factory one requirement; the daemon does the rest —
+// write, draw, look, fix — in the background.
+func runFactory(args []string) error {
+	goal := strings.TrimSpace(strings.Join(args, " "))
+	if goal == "" {
+		return fmt.Errorf("usage: armada factory <the site you want, in plain words>")
+	}
+	var run factoryRun
+	if err := call(http.MethodPost, "/v1/factory", map[string]string{"goal": goal}, &run); err != nil {
+		return err
+	}
+	fmt.Printf("factory run %s is %s\n", run.ID, run.State)
+	fmt.Printf("  watch:  armada factory-status %s\n", run.ID)
+	fmt.Printf("  site:   http://%s/v1/factory/%s/site/  (once done)\n", addr(), run.ID)
+	return nil
+}
+
+// runFactoryStatus shows where a run stands: state, the iterations so far with
+// their issue counts, and whether the final site passed clean.
+func runFactoryStatus(args []string) error {
+	if len(args) < 1 {
+		return fmt.Errorf("usage: armada factory-status <id>")
+	}
+	var run factoryRun
+	if err := call(http.MethodGet, "/v1/factory/"+args[0], nil, &run); err != nil {
+		return err
+	}
+	fmt.Printf("factory run %s — %s\n", run.ID, run.State)
+	fmt.Printf("goal: %s\n", run.Goal)
+	for _, it := range run.Iterations {
+		fmt.Printf("  iteration %d: %d issue(s)\n", it.N, len(it.Issues))
+		for _, issue := range it.Issues {
+			fmt.Printf("    - %s\n", issue)
+		}
+	}
+	if run.State == "done" {
+		fmt.Printf("ok: %t\n", run.OK)
+		fmt.Printf("artifacts: %s\n", strings.Join(run.Artifacts, ", "))
+		fmt.Printf("site: http://%s/v1/factory/%s/site/\n", addr(), run.ID)
+	}
+	if run.Err != "" {
+		fmt.Printf("error: %s\n", run.Err)
+	}
 	return nil
 }
 

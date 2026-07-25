@@ -68,6 +68,11 @@ func (a *API) buildDigest(ctx context.Context, since time.Duration) Digest {
 	return d
 }
 
+// digestTTL bounds how often the brain is asked to re-summarize. The board
+// polls /v1/digest every few seconds; a local model needs ~20 s per summary,
+// so without a cache the brain would run flat out forever.
+const digestTTL = 10 * time.Minute
+
 func (a *API) handleDigest(w http.ResponseWriter, r *http.Request) {
 	since := 12 * time.Hour
 	if v := r.URL.Query().Get("since"); v != "" {
@@ -75,7 +80,15 @@ func (a *API) handleDigest(w http.ResponseWriter, r *http.Request) {
 			since = d
 		}
 	}
-	writeJSON(w, http.StatusOK, a.buildDigest(r.Context(), since))
+	a.digestMu.Lock()
+	defer a.digestMu.Unlock()
+	if !a.digestAt.IsZero() && a.digestSince == since && time.Since(a.digestAt) < digestTTL {
+		writeJSON(w, http.StatusOK, a.digestCache)
+		return
+	}
+	d := a.buildDigest(r.Context(), since)
+	a.digestCache, a.digestAt, a.digestSince = d, time.Now(), since
+	writeJSON(w, http.StatusOK, d)
 }
 
 // lastActivity is the most recent moment a task did anything.
