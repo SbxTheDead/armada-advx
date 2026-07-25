@@ -61,6 +61,20 @@ make build                      # -> bin/armada
 ./bin/armada digest --since 12h
 ```
 
+### Optional modules
+
+Armada can also keep companion services alive. The
+[BMO Photon messaging module](modules/bmo-photon/) supervises the Spectrum
+Telegram bridge for a physical Tuya BMO on an Orange Pi, including restart,
+status and log visibility:
+
+```sh
+sh modules/bmo-photon/install.sh
+```
+
+The module is opt-in and keeps all messaging credentials in the BMO checkout,
+outside Armada's repository and state file.
+
 ### Talk to it in plain language
 
 With a model available (see [The brain](#the-brain)), skip the flags entirely:
